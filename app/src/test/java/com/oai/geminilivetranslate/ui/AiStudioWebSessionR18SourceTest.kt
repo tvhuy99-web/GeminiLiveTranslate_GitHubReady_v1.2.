@@ -81,11 +81,11 @@ class AiStudioWebSessionR18SourceTest {
         val preferences = source("core/AppPreferences.kt")
         val catalog = source("core/AiFunctionModelCatalog.kt")
         val bootstrap = source("ui/AiStudioWebSessionR17ProductionBootstrap.kt")
-        assertTrue(preferences.contains("gemini-3.5-live-translate-preview"))
+        assertTrue(preferences.contains("gemini-4-live-translate"))
         assertTrue(preferences.contains("gemini-3.5-transcribe"))
         assertTrue(preferences.contains("gemini-3.5-transcribe-live"))
         assertTrue(preferences.contains("gemini-3.5-flash-lite"))
-        assertTrue(preferences.contains("gemini-3.7-flash"))
+        assertTrue(preferences.contains("gemini-4-live"))
         assertTrue(catalog.contains("liveTranslate="))
         assertTrue(catalog.contains("liveTranscribe="))
         assertTrue(catalog.contains("fileTranscribe="))
@@ -98,7 +98,7 @@ class AiStudioWebSessionR18SourceTest {
         assertTrue(fileClient.contains("AppPreferences.TRANSCRIBE_FILE_MODEL"))
         assertTrue(fileClient.contains("live=false"))
         assertTrue(bootstrap.contains("r17.11-start-before-camera-progress"))
-        assertTrue(bootstrap.contains("TRANSLATE_MODEL='gemini-3.5-live-translate-preview'"))
+        assertTrue(bootstrap.contains("TRANSLATE_MODEL='gemini-4-live-translate'"))
         assertTrue(bootstrap.contains("TRANSCRIBE_MODEL='gemini-3.5-transcribe-live'"))
     }
 

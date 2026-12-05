@@ -9,7 +9,7 @@ enum class SourceMode(val label: String) {
 }
 
 data class AppSettings(
-    val model: String = "gemini-3.5-live-translate-preview",
+    val model: String = "gemini-4-live-translate",
     val targetLanguage: String = "vi",
     val echoTargetLanguage: Boolean = false,
     val aiVoice: Boolean = true,

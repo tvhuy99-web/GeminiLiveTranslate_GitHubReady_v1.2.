@@ -27,6 +27,7 @@ class AiApiSettingsStore(context: Context) {
             .orEmpty()
             .trim()
             .removePrefix("models/")
+            .let { if (it.equals("gemini-3.7-flash", ignoreCase = true)) AppPreferences.VIDEO_DESCRIPTION_MODEL else it }
             .ifBlank { AppPreferences.VIDEO_DESCRIPTION_MODEL },
         proxyUrl = prefs.getString(KEY_PROXY_URL, DEFAULT_PROXY_URL)
             .orEmpty()

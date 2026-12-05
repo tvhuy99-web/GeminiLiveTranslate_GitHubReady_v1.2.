@@ -169,7 +169,7 @@ class AppPreferences(context: Context) {
     }
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-3.5-live-translate-preview"
+        const val DEFAULT_MODEL = "gemini-4-live-translate"
         const val PREFS_NAME = "gemini_translate_prefs"
         const val MAX_LIVE_DESCRIPTION_PROMPT_CHARS = 20_000
         private const val KEY_TARGET_LANGUAGE = "targetLanguage"
@@ -220,6 +220,6 @@ class AppPreferences(context: Context) {
         const val TRANSCRIBE_FILE_MODEL = "gemini-3.5-transcribe"
         const val TRANSCRIBE_LIVE_MODEL = "gemini-3.5-transcribe-live"
         const val SUBTITLE_TRANSLATE_MODEL = "gemini-3.5-flash-lite"
-        const val VIDEO_DESCRIPTION_MODEL = "gemini-3.7-flash"
+        const val VIDEO_DESCRIPTION_MODEL = "gemini-4-live"
     }
 }

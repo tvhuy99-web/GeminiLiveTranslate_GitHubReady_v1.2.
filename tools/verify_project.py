@@ -98,7 +98,7 @@ def main() -> None:
     require_tokens(
         kotlin,
         [
-            "gemini-3.5-live-translate-preview",
+            "gemini-4-live-translate",
             'audio/pcm;rate=16000',
             "createSetupMessage",
             "responseModalities",

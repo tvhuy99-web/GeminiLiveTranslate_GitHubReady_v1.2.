@@ -236,16 +236,18 @@ internal class AiStudioModelCatalogLoader(
                 }
                 .filterNot { id ->
                     val value = id.lowercase()
-                    value.contains("transcribe") ||
-                        value.contains("embedding") ||
-                        value.contains("-tts") ||
-                        value.contains("tts-") ||
-                        value.contains("-live") ||
-                        value.startsWith("gemini-live") ||
-                        value.contains("imagen") ||
-                        value.contains("-image") ||
-                        value.contains("image-") ||
-                        value.contains("computer-use")
+                    value != com.oai.geminilivetranslate.core.AppPreferences.VIDEO_DESCRIPTION_MODEL.lowercase() && (
+                        value.contains("transcribe") ||
+                            value.contains("embedding") ||
+                            value.contains("-tts") ||
+                            value.contains("tts-") ||
+                            value.contains("-live") ||
+                            value.startsWith("gemini-live") ||
+                            value.contains("imagen") ||
+                            value.contains("-image") ||
+                            value.contains("image-") ||
+                            value.contains("computer-use")
+                        )
                 }
                 .distinct()
                 .sorted()

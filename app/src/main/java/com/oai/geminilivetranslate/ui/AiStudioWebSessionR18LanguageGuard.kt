@@ -3,7 +3,7 @@ package com.oai.geminilivetranslate.ui
 
 object AiStudioWebSessionR18LanguageGuard {
     const val VERSION = "2026-09-03-r18.3a-network-language-guard"
-    const val TARGET_MODEL = "gemini-3.5-live-translate-preview"
+    const val TARGET_MODEL = "gemini-4-live-translate"
 
     val DOCUMENT_START: String = """
 (function(){
@@ -11,7 +11,7 @@ object AiStudioWebSessionR18LanguageGuard {
   if(window.__AIS_R183_LANGUAGE__&&window.__AIS_R183_LANGUAGE__.version){return;}
 
   const VERSION='2026-09-03-r18.3a-network-language-guard';
-  const TARGET_MODEL='gemini-3.5-live-translate-preview';
+  const TARGET_MODEL='gemini-4-live-translate';
   const state={
     targetLanguage:'',enabled:false,guardInstalled:false,
     bidiRequests:0,setupRequests:0,translateSetupRequests:0,

@@ -11,7 +11,7 @@ class GeminiLiveClientSetupTest {
     fun translationSetupMatchesWorkingLuaPayload() {
         val root = JSONObject(
             GeminiLiveClient.createSetupMessage(
-                model = "gemini-3.5-live-translate-preview",
+                model = "gemini-4-live-translate",
                 targetLanguage = "vi",
                 echoTargetLanguage = false,
                 resumeHandle = "resume-token",
@@ -21,7 +21,7 @@ class GeminiLiveClientSetupTest {
         val generationConfig = setup.getJSONObject("generationConfig")
         val translationConfig = generationConfig.getJSONObject("translationConfig")
 
-        assertEquals("models/gemini-3.5-live-translate-preview", setup.getString("model"))
+        assertEquals("models/gemini-4-live-translate", setup.getString("model"))
         assertEquals("AUDIO", generationConfig.getJSONArray("responseModalities").getString(0))
         assertEquals("vi", translationConfig.getString("targetLanguageCode"))
         assertFalse(translationConfig.getBoolean("echoTargetLanguage"))
@@ -65,7 +65,7 @@ class GeminiLiveClientSetupTest {
     fun newSessionOmitsEmptySessionResumptionObject() {
         val setup = JSONObject(
             GeminiLiveClient.createSetupMessage(
-                model = "gemini-3.5-live-translate-preview",
+                model = "gemini-4-live-translate",
                 targetLanguage = "vi",
                 echoTargetLanguage = true,
                 resumeHandle = null,

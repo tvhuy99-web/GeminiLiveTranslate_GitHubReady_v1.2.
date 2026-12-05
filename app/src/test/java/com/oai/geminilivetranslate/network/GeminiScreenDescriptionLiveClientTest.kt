@@ -16,7 +16,7 @@ class GeminiScreenDescriptionLiveClientTest {
             GeminiScreenDescriptionLiveClient.createSetupMessage("Tiếng Việt (vi)"),
         ).getJSONObject("setup")
 
-        assertEquals("models/gemini-3.8-live", setup.getString("model"))
+        assertEquals("models/gemini-4-live", setup.getString("model"))
         assertFalse(setup.has("responseModalities"))
         val generationConfig = setup.getJSONObject("generationConfig")
         assertEquals("AUDIO", generationConfig.getJSONArray("responseModalities").getString(0))

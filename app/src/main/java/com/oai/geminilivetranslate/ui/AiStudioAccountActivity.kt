@@ -157,6 +157,6 @@ class AiStudioAccountActivity : AppCompatActivity() {
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
     companion object {
-        private const val LIVE_URL = "https://aistudio.google.com/live?model=gemini-3.5-live-translate-preview"
+        private const val LIVE_URL = "https://aistudio.google.com/live?model=gemini-4-live-translate"
     }
 }

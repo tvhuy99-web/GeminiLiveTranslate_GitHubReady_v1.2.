@@ -172,7 +172,7 @@ class ApiSettingsActivity : AppCompatActivity() {
             title = "Model Gemini cho Mô tả video",
             onLoad = { fetchModels(AiApiSettingsStore.PROVIDER_GEMINI) },
         ))
-        geminiModel = edit("Ví dụ: gemini-4-live").apply {
+        geminiModel = edit("Ví dụ: gemini-3.7-flash").apply {
             contentDescription = "Model Gemini cho Mô tả video"
         }
         geminiFields.addView(geminiModel)

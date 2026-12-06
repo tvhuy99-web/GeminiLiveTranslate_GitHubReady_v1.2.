@@ -26,7 +26,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
-import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -47,6 +46,7 @@ import com.oai.geminilivetranslate.ui.LogViewerActivity
 import com.oai.geminilivetranslate.ui.MiniBrowserActivity
 import com.oai.geminilivetranslate.ui.SettingsActivity
 import com.oai.geminilivetranslate.ui.SubtitlePlaybackActivity
+import com.oai.geminilivetranslate.ui.VoiceAndContextDialog
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -410,11 +410,14 @@ class MainActivity : AppCompatActivity() {
             updateModeUi(SourceMode.FILE, false)
         }
 
-        livePromptEditText.setText(preferences.loadLiveDescriptionPrompt())
-        livePromptEditText.doAfterTextChanged { text ->
-            if (!LiveVideoDescriptionService.uiState.value.running) {
-                preferences.setLiveDescriptionPrompt(text?.toString().orEmpty())
-            }
+        voiceContextButton.setOnClickListener {
+            VoiceAndContextDialog.show(
+                activity = this@MainActivity,
+                preferences = preferences,
+                apiKeys = ApiKeyStore(this@MainActivity),
+                logger = logger,
+                liveScreenDescription = isVideoDescriptionSelected() && isVideoDescriptionLiveSelected(),
+            )
         }
 
         speakerDiarizationSwitch.setOnCheckedChangeListener { _, checked ->
@@ -679,7 +682,6 @@ class MainActivity : AppCompatActivity() {
     private fun renderLiveState(state: LiveVideoDescriptionService.UiState) = with(binding) {
         startButton.text = if (state.running) "Dừng" else "Bắt đầu"
         startButton.contentDescription = startButton.text
-        livePromptEditText.isEnabled = !state.running
         subtitleText.text = state.transcript.ifBlank { "Chưa có nội dung mô tả" }
         subtitleScroll.contentDescription = "Nội dung mô tả thời gian thực"
         if (state.transcript.isNotBlank()) {
@@ -731,7 +733,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startLiveDescription() {
-        preferences.setLiveDescriptionPrompt(binding.livePromptEditText.text?.toString().orEmpty())
         val connectionMode = AiConnectionModeStore(this).load()
         if (connectionMode == AiConnectionModeStore.MODE_API_KEY) {
             val keyState = ApiKeyStore(this).load()
@@ -820,8 +821,9 @@ class MainActivity : AppCompatActivity() {
         processingModeSpinner.isEnabled = !effectiveRunning
         videoDescriptionModeLayout.isVisible = videoDescription
         videoDescriptionModeSpinner.isEnabled = !effectiveRunning
-        livePromptLayout.isVisible = videoLive
-        livePromptEditText.isEnabled = !effectiveRunning
+        val showVoiceContext = videoLive || (!transcribe && !videoDescription)
+        voiceContextButton.isVisible = showVoiceContext
+        voiceContextButton.isEnabled = !effectiveRunning
 
         if (videoLive) {
             audioSourceLayout.isVisible = false
@@ -933,10 +935,6 @@ class MainActivity : AppCompatActivity() {
         aiAudioStreamSpinner.post { aiStreamSpinnerReady = true }
         autoDuckingSwitch.isChecked = settings.autoDucking
         speakerDiarizationSwitch.isChecked = preferences.loadSpeakerDiarization()
-        if (!livePromptEditText.hasFocus()) {
-            val savedPrompt = preferences.loadLiveDescriptionPrompt()
-            if (livePromptEditText.text?.toString() != savedPrompt) livePromptEditText.setText(savedPrompt)
-        }
         exportButton.text = if (settings.exportFormat == "txt") "Xuất văn bản (.txt)" else "Xuất phụ đề (.srt)"
         settingsButton.text = if (settings.uiMode == "simple") "Cài đặt" else "Cài đặt nâng cao"
         syncFileSpeedUi(selectedFilePlaybackSpeed)
@@ -1202,7 +1200,6 @@ class MainActivity : AppCompatActivity() {
         }
         videoDescriptionModeSpinner.post { videoDescriptionModeSpinnerReady = true }
         videoDescriptionModeLayout.isVisible = videoDescription
-        livePromptLayout.isVisible = videoDescription && isVideoDescriptionLiveSelected()
 
         speakerDiarizationSwitch.isChecked = preferences.loadSpeakerDiarization()
         val mode = if (videoDescription) {

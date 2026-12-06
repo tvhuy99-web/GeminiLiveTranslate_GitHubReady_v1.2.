@@ -151,6 +151,48 @@ class AppPreferences(context: Context) {
         prefs.edit().putBoolean(KEY_SPEAKER_DIARIZATION, enabled).apply()
     }
 
+    fun loadTranslateVoiceName(): String =
+        prefs.getString(KEY_TRANSLATE_VOICE_NAME, "").orEmpty().trim().take(120)
+
+    fun setTranslateVoiceName(name: String) {
+        prefs.edit().putString(KEY_TRANSLATE_VOICE_NAME, name.trim().take(120)).apply()
+    }
+
+    fun loadTranslateVoiceLanguage(): String =
+        prefs.getString(KEY_TRANSLATE_VOICE_LANGUAGE, DEFAULT_VOICE_LANGUAGE).orEmpty().trim().ifBlank { DEFAULT_VOICE_LANGUAGE }
+
+    fun setTranslateVoiceLanguage(code: String) {
+        prefs.edit().putString(KEY_TRANSLATE_VOICE_LANGUAGE, code.trim().ifBlank { DEFAULT_VOICE_LANGUAGE }).apply()
+    }
+
+    fun loadTranslateSystemInstruction(): String =
+        prefs.getString(KEY_TRANSLATE_SYSTEM_INSTRUCTION, "").orEmpty().trim().take(MAX_TRANSLATE_INSTRUCTION_CHARS)
+
+    fun setTranslateSystemInstruction(text: String) {
+        prefs.edit().putString(KEY_TRANSLATE_SYSTEM_INSTRUCTION, text.trim().take(MAX_TRANSLATE_INSTRUCTION_CHARS)).apply()
+    }
+
+    fun loadScreenDescriptionVoiceName(): String =
+        prefs.getString(KEY_SCREEN_DESCRIPTION_VOICE_NAME, "").orEmpty().trim().take(120)
+
+    fun setScreenDescriptionVoiceName(name: String) {
+        prefs.edit().putString(KEY_SCREEN_DESCRIPTION_VOICE_NAME, name.trim().take(120)).apply()
+    }
+
+    fun loadScreenDescriptionVoiceLanguage(): String =
+        prefs.getString(KEY_SCREEN_DESCRIPTION_VOICE_LANGUAGE, DEFAULT_VOICE_LANGUAGE).orEmpty().trim().ifBlank { DEFAULT_VOICE_LANGUAGE }
+
+    fun setScreenDescriptionVoiceLanguage(code: String) {
+        prefs.edit().putString(KEY_SCREEN_DESCRIPTION_VOICE_LANGUAGE, code.trim().ifBlank { DEFAULT_VOICE_LANGUAGE }).apply()
+    }
+
+    fun loadProactiveVideoEnabled(): Boolean =
+        prefs.getBoolean(KEY_PROACTIVE_VIDEO_ENABLED, false)
+
+    fun setProactiveVideoEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_PROACTIVE_VIDEO_ENABLED, enabled).apply()
+    }
+
     fun loadAiStudioWebViewVisible(): Boolean = prefs.getBoolean(KEY_AI_STUDIO_WEBVIEW_VISIBLE, false)
 
     fun setAiStudioWebViewVisible(visible: Boolean) {
@@ -172,6 +214,8 @@ class AppPreferences(context: Context) {
         const val DEFAULT_MODEL = "gemini-4-live-translate"
         const val PREFS_NAME = "gemini_translate_prefs"
         const val MAX_LIVE_DESCRIPTION_PROMPT_CHARS = 20_000
+        const val MAX_TRANSLATE_INSTRUCTION_CHARS = 4_000
+        const val DEFAULT_VOICE_LANGUAGE = "vi-VN"
         private const val KEY_TARGET_LANGUAGE = "targetLanguage"
         private const val KEY_ECHO_TARGET = "echoTargetLanguage"
         private const val KEY_AI_VOICE = "useAIVoice"
@@ -210,6 +254,12 @@ class AppPreferences(context: Context) {
         private const val KEY_VIDEO_DESCRIPTION_MODE = "videoDescriptionMode"
         private const val KEY_LIVE_DESCRIPTION_PROMPT = "liveDescriptionPrompt"
         private const val KEY_SPEAKER_DIARIZATION = "speakerDiarization"
+        private const val KEY_TRANSLATE_VOICE_NAME = "translateVoiceName"
+        private const val KEY_TRANSLATE_VOICE_LANGUAGE = "translateVoiceLanguage"
+        private const val KEY_TRANSLATE_SYSTEM_INSTRUCTION = "translateSystemInstruction"
+        private const val KEY_SCREEN_DESCRIPTION_VOICE_NAME = "screenDescriptionVoiceName"
+        private const val KEY_SCREEN_DESCRIPTION_VOICE_LANGUAGE = "screenDescriptionVoiceLanguage"
+        private const val KEY_PROACTIVE_VIDEO_ENABLED = "proactiveVideoEnabled"
         private const val KEY_AI_STUDIO_WEBVIEW_VISIBLE = "aiStudioWebViewVisible"
         const val PROCESSING_MODE_TRANSLATE = "translate"
         const val PROCESSING_MODE_TRANSCRIBE = "transcribe"

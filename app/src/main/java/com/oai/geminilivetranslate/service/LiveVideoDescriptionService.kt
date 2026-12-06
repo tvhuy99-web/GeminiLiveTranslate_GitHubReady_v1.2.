@@ -260,6 +260,8 @@ class LiveVideoDescriptionService : Service() {
                 }
             },
             systemPrompt = customPrompt,
+            voiceName = preferences.loadScreenDescriptionVoiceName().takeIf(String::isNotBlank),
+            proactiveVideo = preferences.loadProactiveVideoEnabled(),
         )
         liveClient = client
         logger.log(

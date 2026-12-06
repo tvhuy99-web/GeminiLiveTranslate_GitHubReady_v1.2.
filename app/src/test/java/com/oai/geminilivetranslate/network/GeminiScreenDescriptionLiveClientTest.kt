@@ -46,6 +46,36 @@ class GeminiScreenDescriptionLiveClientTest {
     }
 
     @Test
+    fun presetVoiceIsIncludedInSpeechConfigWhenProvided() {
+        val setup = JSONObject(
+            GeminiScreenDescriptionLiveClient.createSetupMessage(
+                outputLanguage = "Tiếng Việt (vi)",
+                voiceName = "Puck",
+            ),
+        ).getJSONObject("setup")
+        val voiceName = setup.getJSONObject("generationConfig")
+            .getJSONObject("speechConfig")
+            .getJSONObject("voiceConfig")
+            .getJSONObject("prebuiltVoiceConfig")
+            .getString("voiceName")
+        assertEquals("Puck", voiceName)
+        assertFalse(setup.has("proactivity"))
+    }
+
+    @Test
+    fun proactiveVideoAddsProactivityConfigWhenEnabled() {
+        val setup = JSONObject(
+            GeminiScreenDescriptionLiveClient.createSetupMessage(
+                outputLanguage = "Tiếng Việt (vi)",
+                proactiveVideo = true,
+            ),
+        ).getJSONObject("setup")
+        val proactivity = setup.getJSONObject("proactivity")
+        assertTrue(proactivity.getBoolean("proactiveAudio"))
+        assertTrue(proactivity.getBoolean("proactiveVideo"))
+    }
+
+    @Test
     fun blankCustomPromptFallsBackToDefaultSystemInstruction() {
         val setup = JSONObject(
             GeminiScreenDescriptionLiveClient.createSetupMessage(

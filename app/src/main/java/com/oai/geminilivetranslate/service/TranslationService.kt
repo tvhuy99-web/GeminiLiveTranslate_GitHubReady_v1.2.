@@ -1390,6 +1390,8 @@ class TranslationService : LifecycleService() {
             } else {
                 GeminiLiveClient.OperationMode.TRANSLATE
             },
+            voiceName = if (isTranscribeMode()) null else preferences.loadTranslateVoiceName().takeIf(String::isNotBlank),
+            systemInstruction = if (isTranscribeMode()) null else preferences.loadTranslateSystemInstruction().takeIf(String::isNotBlank),
             listener = object : GeminiLiveClient.Listener {
                 override fun onSetupComplete() {
                     if (generation != connectionGeneration || !_state.value.running) return

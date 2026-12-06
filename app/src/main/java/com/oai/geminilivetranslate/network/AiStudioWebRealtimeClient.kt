@@ -50,6 +50,9 @@ internal class AiStudioWebRealtimeClient(
     private val screenDescription: Boolean = false,
     private val screenDescriptionModel: String = AiStudioWebSessionR17ProductionBootstrap.SCREEN_DESCRIPTION_MODEL,
     private val screenDescriptionPrompt: String? = null,
+    private val voiceName: String? = null,
+    private val translateSystemInstruction: String? = null,
+    private val proactiveVideo: Boolean = false,
 ) {
     private val appContext = GeminiTranslateApp.requireAppContext()
     private val main = Handler(Looper.getMainLooper())
@@ -784,7 +787,9 @@ internal class AiStudioWebRealtimeClient(
         val transcribeJs = if (transcribe) "true" else "false"
         val screenJs = if (screenDescription) "true" else "false"
         val requestedModel = JSONObject.quote(targetLiveModel())
-        val requestedPrompt = JSONObject.quote(screenDescriptionPrompt.orEmpty())
+        val effectivePrompt = if (screenDescription) screenDescriptionPrompt.orEmpty() else translateSystemInstruction.orEmpty()
+        val requestedPrompt = JSONObject.quote(effectivePrompt)
+        val requestedVoice = JSONObject.quote(voiceName.orEmpty())
         val screenHeartbeat = JSONObject.quote(GeminiScreenDescriptionLiveClient.HEARTBEAT_TEXT)
         val languageCall = if (transcribe || screenDescription) {
             "null"
@@ -796,13 +801,15 @@ internal class AiStudioWebRealtimeClient(
         } else {
             "null"
         }
+        val proactiveJs = if (screenDescription && proactiveVideo) "true" else "false"
+        val heartbeatEnabledJs = if (screenDescription && !proactiveVideo) "true" else "false"
         val directScreenCall = if (screenDescription) {
-            "(window.__AIS_LIVE_DIRECT_ENGINE__&&typeof window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat==='function'?window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat(true,$screenHeartbeat):({ok:false,error:'r14-screen-heartbeat-not-installed'}))"
+            "(window.__AIS_LIVE_DIRECT_ENGINE__&&typeof window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat==='function'?window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat($heartbeatEnabledJs,$screenHeartbeat):({ok:false,error:'r14-screen-heartbeat-not-installed'}))"
         } else {
             "null"
         }
         current.evaluateJavascript(
-            "JSON.stringify({bootstrap:(window.__AIS_R17_PRODUCTION__?window.__AIS_R17_PRODUCTION__.configure($language,$transcribeJs,false,$requestedModel,$screenJs,$requestedPrompt):({ok:false,error:'r17-not-installed'})),language:$languageCall,screen:$screenCall,directScreen:$directScreenCall})",
+            "JSON.stringify({bootstrap:(window.__AIS_R17_PRODUCTION__?window.__AIS_R17_PRODUCTION__.configure($language,$transcribeJs,false,$requestedModel,$screenJs,$requestedPrompt,$requestedVoice,$proactiveJs):({ok:false,error:'r17-not-installed'})),language:$languageCall,screen:$screenCall,directScreen:$directScreenCall})",
         ) { raw ->
             val decoded = decodeEvalValue(raw)
             val root = runCatching { JSONObject(decoded) }.getOrNull()

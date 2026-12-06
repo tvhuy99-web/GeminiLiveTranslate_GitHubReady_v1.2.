@@ -15,6 +15,8 @@ import android.util.DisplayMetrics
 import com.oai.geminilivetranslate.core.SessionLogger
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import java.nio.ByteBuffer
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Captures the Android screen as JPEG frames at no more than one frame per second. */
@@ -40,6 +42,8 @@ class ScreenFrameCapture(
     private val imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
     private var virtualDisplay: VirtualDisplay? = null
     private var lastFrameAt = 0L
+    private var lastDeliveredAt = 0L
+    private var lastDeliveredLuma: ByteArray? = null
     private var imageCallbacks = 0L
     private var acquiredImages = 0L
     private var acquireNulls = 0L
@@ -47,6 +51,7 @@ class ScreenFrameCapture(
     private var framesEncoded = 0L
     private var framesDelivered = 0L
     private var framesSkipped = 0L
+    private var framesStaticSkipped = 0L
     private var encodeNulls = 0L
     private var callbackErrors = 0L
 
@@ -96,7 +101,7 @@ class ScreenFrameCapture(
             TAG,
             "FRAME_PIPELINE_STOP callbacks=$imageCallbacks acquired=$acquiredImages acquireNulls=$acquireNulls " +
                 "candidates=$candidateFrames encoded=$framesEncoded delivered=$framesDelivered " +
-                "skipped=$framesSkipped encodeNulls=$encodeNulls callbackErrors=$callbackErrors",
+                "skipped=$framesSkipped staticSkipped=$framesStaticSkipped encodeNulls=$encodeNulls callbackErrors=$callbackErrors",
         )
     }
 
@@ -160,6 +165,23 @@ class ScreenFrameCapture(
                 )
             }
 
+            val lumaSignature = extractLumaSignature(image)
+            val previousLuma = lastDeliveredLuma
+            if (lumaSignature != null && previousLuma != null &&
+                now - lastDeliveredAt < STATIC_KEEPALIVE_MS &&
+                isStaticFrame(previousLuma, lumaSignature)
+            ) {
+                framesStaticSkipped++
+                if (framesStaticSkipped == 1L || framesStaticSkipped % 30L == 0L) {
+                    logger.log(
+                        3,
+                        TAG,
+                        "FRAME_TRACE candidate=$candidateId stage=drop reason=static-frame staticSkipped=$framesStaticSkipped",
+                    )
+                }
+                return
+            }
+
             val encodeStarted = SystemClock.elapsedRealtimeNanos()
             val jpeg = encodeJpeg(image, candidateId)
             val encodeUs = (SystemClock.elapsedRealtimeNanos() - encodeStarted) / 1_000L
@@ -194,6 +216,8 @@ class ScreenFrameCapture(
             }
             onFrame(jpeg)
             framesDelivered++
+            lastDeliveredAt = now
+            if (lumaSignature != null) lastDeliveredLuma = lumaSignature
             if (shouldTrace(traceId)) {
                 val callbackUs = (SystemClock.elapsedRealtimeNanos() - callbackStarted) / 1_000L
                 logger.log(
@@ -289,6 +313,14 @@ class ScreenFrameCapture(
         return ByteArray(0)
     }
 
+    private fun extractLumaSignature(image: Image): ByteArray? {
+        val plane = image.planes.firstOrNull() ?: return null
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
+        if (pixelStride < 3 || rowStride <= 0) return null
+        return sampleLumaGrid(plane.buffer, width, height, pixelStride, rowStride)
+    }
+
     private fun shouldTrace(traceId: Long): Boolean =
         traceId in 1L..FIRST_FRAMES_FULL_TRACE || traceId % PERIODIC_TRACE_INTERVAL == 0L
 
@@ -296,6 +328,10 @@ class ScreenFrameCapture(
         private const val TAG = "ScreenFrameCapture"
         private const val MAX_LONG_EDGE = 1280
         private const val FRAME_INTERVAL_MS = 1_000L
+        private const val STATIC_KEEPALIVE_MS = 15_000L
+        private const val LUMA_GRID_SIDE = 24
+        private const val STATIC_MEAN_DIFF_THRESHOLD = 1.8f
+        private const val STATIC_MAX_DIFF_THRESHOLD = 18
         private const val MAX_FRAME_BYTES = 900 * 1024
         private const val FIRST_FRAMES_FULL_TRACE = 10L
         private const val PERIODIC_TRACE_INTERVAL = 30L
@@ -310,6 +346,47 @@ class ScreenFrameCapture(
             val outWidth = (safeWidth * scale).roundToInt().coerceAtLeast(1)
             val outHeight = (safeHeight * scale).roundToInt().coerceAtLeast(1)
             return outWidth to outHeight
+        }
+
+        internal fun sampleLumaGrid(
+            buffer: ByteBuffer,
+            width: Int,
+            height: Int,
+            pixelStride: Int,
+            rowStride: Int,
+            gridSide: Int = LUMA_GRID_SIDE,
+        ): ByteArray? {
+            if (width <= 0 || height <= 0 || pixelStride < 3 || rowStride <= 0 || gridSide <= 0) return null
+            val limit = buffer.limit()
+            val out = ByteArray(gridSide * gridSide)
+            var index = 0
+            for (gy in 0 until gridSide) {
+                val y = ((gy + 0.5) * height / gridSide).toInt().coerceIn(0, height - 1)
+                val rowBase = y * rowStride
+                for (gx in 0 until gridSide) {
+                    val x = ((gx + 0.5) * width / gridSide).toInt().coerceIn(0, width - 1)
+                    val offset = rowBase + x * pixelStride
+                    if (offset + 2 >= limit) return null
+                    val r = buffer.get(offset).toInt() and 0xFF
+                    val g = buffer.get(offset + 1).toInt() and 0xFF
+                    val b = buffer.get(offset + 2).toInt() and 0xFF
+                    out[index++] = ((r * 77 + g * 150 + b * 29) ushr 8).toByte()
+                }
+            }
+            return out
+        }
+
+        internal fun isStaticFrame(previous: ByteArray, current: ByteArray): Boolean {
+            if (previous.size != current.size || previous.isEmpty()) return false
+            var sumDiff = 0L
+            var maxDiff = 0
+            for (i in previous.indices) {
+                val diff = abs((previous[i].toInt() and 0xFF) - (current[i].toInt() and 0xFF))
+                sumDiff += diff
+                if (diff > maxDiff) maxDiff = diff
+            }
+            val meanDiff = sumDiff.toFloat() / previous.size.toFloat()
+            return meanDiff < STATIC_MEAN_DIFF_THRESHOLD && maxDiff < STATIC_MAX_DIFF_THRESHOLD
         }
     }
 }

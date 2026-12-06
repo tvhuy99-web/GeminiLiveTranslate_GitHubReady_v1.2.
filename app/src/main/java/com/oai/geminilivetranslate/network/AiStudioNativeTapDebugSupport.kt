@@ -26,7 +26,7 @@ internal object AiStudioNativeTapDocumentStart {
     const val VERSION = "2026-09-18-r18.12-per-purpose-touch-debounce"
 
     val DOCUMENT_START: String =
-        "(function(){if(/gemini-4-live/i.test(String(location.href||''))){\n" +
+        "(function(){if(/gemini-4-live(?![a-z0-9_-])/i.test(String(location.href||''))){\n" +
             AiStudioWebSessionR20ForensicDiagnostics.DOCUMENT_START +
             "\n}})();\n" +
             """

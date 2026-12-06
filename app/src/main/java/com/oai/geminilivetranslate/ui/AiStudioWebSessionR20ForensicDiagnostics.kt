@@ -17,7 +17,7 @@ object AiStudioWebSessionR20ForensicDiagnostics {
 
   function active(){
     try{
-      if(/gemini-4-live/i.test(String(location.href||'')))return true;
+      if(/gemini-4-live(?![a-z0-9_-])/i.test(String(location.href||'')))return true;
       const r=window.__AIS_R19_SCREEN_VIDEO__;
       const d=r&&typeof r.describe==='function'?r.describe():null;
       return !!(d&&d.enabled);
@@ -67,7 +67,7 @@ object AiStudioWebSessionR20ForensicDiagnostics {
         if(seen<40)out.keys.push(String(k||'').slice(0,80));
         seen++;
         const key=String(k||''),value=String(v||'');
-        if(/^req\d+___data__$/.test(key)){out.requestPayloads++;if(/audio\/pcm/i.test(value))out.audioPcm=true;if(/image\/jpeg/i.test(value))out.imageJpeg=true;if(/gemini-4-live/i.test(value))out.model38=true;}
+        if(/^req\d+___data__$/.test(key)){out.requestPayloads++;if(/audio\/pcm/i.test(value))out.audioPcm=true;if(/image\/jpeg/i.test(value))out.imageJpeg=true;if(/gemini-4-live(?![a-z0-9_-])/i.test(value))out.model38=true;}
       });
       out.form=seen>0;
     }catch(_){}

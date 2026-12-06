@@ -21,6 +21,8 @@ internal class ScreenDescriptionLiveClient(
     private val logger: SessionLogger,
     private val listener: Listener,
     private val systemPrompt: String? = null,
+    private val voiceName: String? = null,
+    private val proactiveVideo: Boolean = false,
 ) {
     interface Listener {
         fun onSetupComplete()
@@ -123,6 +125,8 @@ internal class ScreenDescriptionLiveClient(
                 override fun onClosed(reason: String) = listener.onClosed(reason)
             },
             systemPrompt = systemPrompt,
+            voiceName = voiceName,
+            proactiveVideo = proactiveVideo,
         )
         apiBackend = backend
         backend.connect()
@@ -175,6 +179,8 @@ internal class ScreenDescriptionLiveClient(
             screenDescription = true,
             screenDescriptionModel = GeminiScreenDescriptionLiveClient.MODEL,
             screenDescriptionPrompt = resolvedPrompt,
+            voiceName = voiceName,
+            proactiveVideo = proactiveVideo,
         )
         studioBackend = backend
         backend.connect()

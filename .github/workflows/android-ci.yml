@@ -19,6 +19,16 @@ jobs:
     timeout-minutes: 45
 
     steps:
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-v1
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
       - name: Build, verify, publish and deliver APK
         env:
           GH_TOKEN: ${{ github.token }}

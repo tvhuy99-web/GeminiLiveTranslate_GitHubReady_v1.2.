@@ -83,31 +83,6 @@
                     android:minHeight="48dp" />
             </LinearLayout>
 
-            <LinearLayout
-                android:id="@+id/livePromptLayout"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:visibility="gone">
-
-                <TextView
-                    android:id="@+id/livePromptLabel"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:labelFor="@id/livePromptEditText"
-                    android:text="Lời nhắc"
-                    android:textSize="16sp" />
-
-                <EditText
-                    android:id="@+id/livePromptEditText"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="top|start"
-                    android:inputType="textCapSentences|textMultiLine"
-                    android:maxLength="20000"
-                    android:minHeight="96dp"
-                    android:padding="8dp" />
-            </LinearLayout>
         </LinearLayout>
 
         <LinearLayout
@@ -194,12 +169,28 @@
             android:minHeight="48dp"
             android:text="Mở trang phát âm thanh hoặc video" />
 
-        <Button
-            android:id="@+id/startButton"
+        <LinearLayout
+            android:id="@+id/startActionLayout"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:minHeight="48dp"
-            android:text="Bắt đầu" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/startButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:minHeight="48dp"
+                android:text="Bắt đầu" />
+
+            <Button
+                android:id="@+id/voiceContextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:text="Giọng &amp; ngữ cảnh" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/statusText"

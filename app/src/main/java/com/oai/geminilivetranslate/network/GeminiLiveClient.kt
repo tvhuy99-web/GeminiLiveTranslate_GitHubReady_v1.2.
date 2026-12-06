@@ -22,6 +22,8 @@ class GeminiLiveClient(
     private val resumeHandle: String? = null,
     private val maxQueuedWireBytes: Long = DEFAULT_MAX_QUEUED_WIRE_BYTES,
     private val operationMode: OperationMode = OperationMode.TRANSLATE,
+    private val voiceName: String? = null,
+    private val systemInstruction: String? = null,
 ) {
     enum class OperationMode { TRANSLATE, TRANSCRIBE }
 
@@ -139,6 +141,8 @@ class GeminiLiveClient(
             operationMode = operationMode,
             logger = logger,
             maxQueuedWireBytes = maxQueuedWireBytes,
+            voiceName = voiceName,
+            translateSystemInstruction = systemInstruction,
             listener = object : Listener {
                 override fun onOpen() {
                     logger.log(3, "LiveBackend", "AI_STUDIO_OPEN operation=$operationMode")
@@ -221,6 +225,8 @@ class GeminiLiveClient(
             resumeHandle = resumeHandle,
             maxQueuedWireBytes = maxQueuedWireBytes,
             operationMode = operationMode,
+            voiceName = voiceName,
+            systemInstruction = systemInstruction,
         )
         apiBackend = backend
         backend.connect()
@@ -241,6 +247,8 @@ class GeminiLiveClient(
             echoTargetLanguage: Boolean,
             resumeHandle: String? = null,
             operationMode: OperationMode = OperationMode.TRANSLATE,
+            voiceName: String? = null,
+            systemInstruction: String? = null,
         ): String {
             val setup = JSONObject()
                 .put("model", "models/${model.trim().removePrefix("models/")}")
@@ -257,12 +265,31 @@ class GeminiLiveClient(
                 val translationConfig = JSONObject()
                     .put("targetLanguageCode", targetLanguage)
                     .put("echoTargetLanguage", echoTargetLanguage)
-                setup.put(
-                    "generationConfig",
-                    JSONObject()
-                        .put("responseModalities", JSONArray().put("AUDIO"))
-                        .put("translationConfig", translationConfig),
-                )
+                val generationConfig = JSONObject()
+                    .put("responseModalities", JSONArray().put("AUDIO"))
+                    .put("translationConfig", translationConfig)
+                voiceName?.trim()?.takeIf(String::isNotBlank)?.let { chosenVoice ->
+                    generationConfig.put(
+                        "speechConfig",
+                        JSONObject().put(
+                            "voiceConfig",
+                            JSONObject().put(
+                                "prebuiltVoiceConfig",
+                                JSONObject().put("voiceName", chosenVoice),
+                            ),
+                        ),
+                    )
+                }
+                setup.put("generationConfig", generationConfig)
+                systemInstruction?.trim()?.takeIf(String::isNotBlank)?.let { instruction ->
+                    setup.put(
+                        "systemInstruction",
+                        JSONObject().put(
+                            "parts",
+                            JSONArray().put(JSONObject().put("text", instruction)),
+                        ),
+                    )
+                }
                 setup.put(
                     "contextWindowCompression",
                     JSONObject().put("slidingWindow", JSONObject()),

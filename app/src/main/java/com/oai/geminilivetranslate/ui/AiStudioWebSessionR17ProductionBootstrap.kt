@@ -18,7 +18,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
   const TRANSCRIBE_MODEL='gemini-3.5-transcribe-live';
   const SCREEN_DESCRIPTION_MODEL='gemini-4-live';
   const state={
-    configured:false,transcribeOnly:false,screenDescription:false,targetLanguage:'vi',targetModel:TRANSLATE_MODEL,echoTargetLanguage:false,systemPrompt:'',
+    configured:false,transcribeOnly:false,screenDescription:false,targetLanguage:'vi',targetModel:TRANSLATE_MODEL,echoTargetLanguage:false,systemPrompt:'',voiceName:'',proactiveVideo:false,
     instructionApplied:false,streamSelected:false,modelSeen:false,modelVerified:false,modelRouteRequested:false,
     languageUiSelected:false,languageAttempts:0,translationGuardRequests:0,translationConfigSeen:false,targetLanguageVerified:false,
     targetLanguageRewriteRequests:0,targetLanguageRewriteCount:0,lastLanguageStrategy:'none',setupObserved:false,
@@ -114,6 +114,18 @@ object AiStudioWebSessionR17ProductionBootstrap {
     }
     state.lastBlocker=state.startAttempts>=6?'start-retries-exhausted':'start-control-not-found';
   }
+  function applyVoiceConfig(gc,voice){
+    if(!voice||!gc||typeof gc!=='object'||Array.isArray(gc))return 0;
+    const sk=Object.prototype.hasOwnProperty.call(gc,'speech_config')?'speech_config':'speechConfig';
+    const vk=sk==='speech_config'?'voice_config':'voiceConfig';
+    const pk=sk==='speech_config'?'prebuilt_voice_config':'prebuiltVoiceConfig';
+    const nk=sk==='speech_config'?'voice_name':'voiceName';
+    let sc=gc[sk];if(!sc||typeof sc!=='object'||Array.isArray(sc)){sc={};gc[sk]=sc;}
+    let vc=sc[vk];if(!vc||typeof vc!=='object'||Array.isArray(vc)){vc={};sc[vk]=vc;}
+    let pvc=vc[pk];if(!pvc||typeof pvc!=='object'||Array.isArray(pvc)){pvc={};vc[pk]=pvc;}
+    if(String(pvc[nk]||'')!==voice){pvc[nk]=voice;return 1;}
+    return 0;
+  }
   function patchTranslationTree(node,depth){
     const d=depth||0;if(d>12||node==null||typeof node!=='object')return {changed:0,seen:0};let changed=0,seen=0;
     if(Array.isArray(node)){for(let i=0;i<node.length;i++){const r=patchTranslationTree(node[i],d+1);changed+=r.changed;seen+=r.seen;}return {changed:changed,seen:seen};}
@@ -127,6 +139,11 @@ object AiStudioWebSessionR17ProductionBootstrap {
       const ek=Object.prototype.hasOwnProperty.call(tc,'echo_target_language')?'echo_target_language':'echoTargetLanguage';seen++;
       if(String(tc[lk]||'')!==state.targetLanguage){tc[lk]=state.targetLanguage;changed++;}
       if(Boolean(tc[ek])!==Boolean(state.echoTargetLanguage)){tc[ek]=Boolean(state.echoTargetLanguage);changed++;}
+      changed+=applyVoiceConfig(gc,state.voiceName);
+      if(state.systemPrompt){
+        const sik=Object.prototype.hasOwnProperty.call(node,'system_instruction')?'system_instruction':'systemInstruction';
+        node[sik]={parts:[{text:String(state.systemPrompt)}]};state.instructionApplied=true;changed++;
+      }
     }
     const direct=[['translationConfig','targetLanguageCode','echoTargetLanguage'],['translation_config','target_language_code','echo_target_language']];
     for(let i=0;i<direct.length;i++){
@@ -144,6 +161,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
       const gk=Object.prototype.hasOwnProperty.call(node,'generation_config')?'generation_config':'generationConfig';let gc=node[gk];
       if(!gc||typeof gc!=='object'||Array.isArray(gc)){gc={};node[gk]=gc;changed++;}
       const rk=Object.prototype.hasOwnProperty.call(gc,'response_modalities')?'response_modalities':'responseModalities';gc[rk]=['AUDIO'];changed++;
+      changed+=applyVoiceConfig(gc,state.voiceName);
       for(const k of ['translationConfig','translation_config']){if(Object.prototype.hasOwnProperty.call(gc,k)){delete gc[k];changed++;}}
       const sk=Object.prototype.hasOwnProperty.call(node,'system_instruction')?'system_instruction':'systemInstruction';
       node[sk]={parts:[{text:String(state.systemPrompt||'')}]};state.instructionApplied=true;changed++;
@@ -151,6 +169,10 @@ object AiStudioWebSessionR17ProductionBootstrap {
       for(const k of ['inputAudioTranscription','input_audio_transcription']){if(Object.prototype.hasOwnProperty.call(node,k)){delete node[k];changed++;}}
       const ck=Object.prototype.hasOwnProperty.call(node,'context_window_compression')?'context_window_compression':'contextWindowCompression';
       if(!node[ck]||typeof node[ck]!=='object'){node[ck]={slidingWindow:{}};changed++;}
+      if(state.proactiveVideo){
+        const pk=Object.prototype.hasOwnProperty.call(node,'proactivity')?'proactivity':'proactivity';
+        node[pk]={proactiveAudio:true,proactiveVideo:true};changed++;
+      }
     }
     const keys=Object.keys(node);for(let i=0;i<keys.length;i++){const r=patchScreenDescriptionTree(node[keys[i]],d+1);changed+=r.changed;seen+=r.seen;}
     return {changed:changed,seen:seen};
@@ -224,8 +246,8 @@ object AiStudioWebSessionR17ProductionBootstrap {
     if(!state.streamSelected){state.stage='route';state.lastBlocker='waiting-live-route';reportDiscovery();return;}
     const snapshot=collectDeep();tryStart(snapshot);reportDiscovery();
   }
-  function configure(targetLanguage,transcribeOnly,echoTargetLanguage,requestedModel,screenDescription,systemPrompt){
-    state.targetLanguage=safeText(targetLanguage||'vi',60)||'vi';state.transcribeOnly=!!transcribeOnly;state.screenDescription=!!screenDescription;state.echoTargetLanguage=echoTargetLanguage===true;state.systemPrompt=String(systemPrompt||'').trim().slice(0,20000);
+  function configure(targetLanguage,transcribeOnly,echoTargetLanguage,requestedModel,screenDescription,systemPrompt,voiceName,proactiveVideo){
+    state.targetLanguage=safeText(targetLanguage||'vi',60)||'vi';state.transcribeOnly=!!transcribeOnly;state.screenDescription=!!screenDescription;state.echoTargetLanguage=echoTargetLanguage===true;state.systemPrompt=String(systemPrompt||'').trim().slice(0,20000);state.voiceName=safeText(voiceName||'',120);state.proactiveVideo=proactiveVideo===true;
     if(state.screenDescription){state.carrierActive=false;state.syntheticCarrier=false;}
     const requested=safeText(requestedModel||'',160).replace(/^models\//,'');state.targetModel=state.screenDescription?(requested||SCREEN_DESCRIPTION_MODEL):(state.transcribeOnly?TRANSCRIBE_MODEL:TRANSLATE_MODEL);
     state.configured=true;state.stage='discover';state.lastBlocker='waiting-start';state.modelSeen=routeHasTargetModel();state.modelRouteRequested=state.modelSeen;state.modelVerified=false;state.targetLanguageVerified=state.transcribeOnly||state.screenDescription;

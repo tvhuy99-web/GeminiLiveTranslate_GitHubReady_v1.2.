@@ -38,6 +38,8 @@ internal class GeminiScreenDescriptionLiveClient(
     private val logger: SessionLogger,
     private val listener: Listener,
     private val systemPrompt: String? = null,
+    private val voiceName: String? = null,
+    private val proactiveVideo: Boolean = false,
     private val maxQueuedWireBytes: Long = DEFAULT_MAX_QUEUED_WIRE_BYTES,
 ) {
     interface Listener {
@@ -128,7 +130,7 @@ internal class GeminiScreenDescriptionLiveClient(
                         "WebSocket đã mở generation=$generation; gửi setup visual-only " +
                             "resume=${!resumptionHandle.isNullOrBlank()}",
                     )
-                    if (!webSocket.send(createSetupMessage(outputLanguage, resumptionHandle, systemPrompt))) {
+                    if (!webSocket.send(createSetupMessage(outputLanguage, resumptionHandle, systemPrompt, voiceName, proactiveVideo))) {
                         deliverError(IllegalStateException("Không gửi được cấu hình Gemini Live"))
                     }
                 }
@@ -264,17 +266,17 @@ internal class GeminiScreenDescriptionLiveClient(
         if (explicitlyClosed.get()) return SendResult.CLOSED
         if (!setupComplete.get()) return SendResult.NOT_READY
         if (goAwayRequested.get()) return SendResult.NOT_READY
-        if (!turnInFlight.compareAndSet(false, true)) return SendResult.SENT
+        if (!proactiveVideo && !turnInFlight.compareAndSet(false, true)) return SendResult.SENT
 
         val frame = latestPendingFrame.getAndSet(null)
         if (frame == null) {
-            turnInFlight.set(false)
+            if (!proactiveVideo) turnInFlight.set(false)
             return SendResult.SENT
         }
 
         val frameResult = sendRealtimePayload(createVideoMessage(frame), dropOnBackpressure = true)
         if (frameResult != SendResult.SENT) {
-            turnInFlight.set(false)
+            if (!proactiveVideo) turnInFlight.set(false)
             latestPendingFrame.compareAndSet(null, frame)
             return frameResult
         }
@@ -284,9 +286,11 @@ internal class GeminiScreenDescriptionLiveClient(
             logger.log(
                 3,
                 TAG,
-                "Đã gửi serverFrame=$sentFrames accepted=${acceptedFrames.get()} jpegBytes=${frame.size} micInput=false",
+                "Đã gửi serverFrame=$sentFrames accepted=${acceptedFrames.get()} jpegBytes=${frame.size} micInput=false proactiveVideo=$proactiveVideo",
             )
         }
+
+        if (proactiveVideo) return SendResult.SENT
 
         // Keep the frame and its trigger adjacent in WebSocket order. Once the frame was accepted,
         // the tiny heartbeat is intentionally not rejected by the frame backpressure threshold.
@@ -532,12 +536,26 @@ internal class GeminiScreenDescriptionLiveClient(
             outputLanguage: String,
             resumptionHandle: String? = null,
             customPrompt: String? = null,
+            voiceName: String? = null,
+            proactiveVideo: Boolean = false,
         ): String {
             val sessionResumption = JSONObject().apply {
                 resumptionHandle?.takeIf(String::isNotBlank)?.let { put("handle", it) }
             }
             val generationConfig = JSONObject()
                 .put("responseModalities", JSONArray().put("AUDIO"))
+            voiceName?.trim()?.takeIf(String::isNotBlank)?.let { chosenVoice ->
+                generationConfig.put(
+                    "speechConfig",
+                    JSONObject().put(
+                        "voiceConfig",
+                        JSONObject().put(
+                            "prebuiltVoiceConfig",
+                            JSONObject().put("voiceName", chosenVoice),
+                        ),
+                    ),
+                )
+            }
             val instruction = customPrompt
                 ?.trim()
                 ?.takeIf(String::isNotBlank)
@@ -558,6 +576,14 @@ internal class GeminiScreenDescriptionLiveClient(
                     "contextWindowCompression",
                     JSONObject().put("slidingWindow", JSONObject()),
                 )
+            if (proactiveVideo) {
+                setup.put(
+                    "proactivity",
+                    JSONObject()
+                        .put("proactiveAudio", true)
+                        .put("proactiveVideo", true),
+                )
+            }
             return JSONObject().put("setup", setup).toString()
         }
 

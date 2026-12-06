@@ -73,6 +73,33 @@ class GeminiLiveClientSetupTest {
         ).getJSONObject("setup")
 
         assertFalse(setup.has("sessionResumption"))
+        assertFalse(setup.getJSONObject("generationConfig").has("speechConfig"))
+        assertFalse(setup.has("systemInstruction"))
         assertTrue(setup.getJSONObject("contextWindowCompression").has("slidingWindow"))
+    }
+
+    @Test
+    fun translationSetupIncludesPresetVoiceAndInstructionWhenProvided() {
+        val setup = JSONObject(
+            GeminiLiveClient.createSetupMessage(
+                model = "gemini-4-live-translate",
+                targetLanguage = "vi",
+                echoTargetLanguage = false,
+                voiceName = "Aoede",
+                systemInstruction = "Giữ nguyên tên riêng Gemini.",
+            )
+        ).getJSONObject("setup")
+        val generationConfig = setup.getJSONObject("generationConfig")
+        val voiceName = generationConfig
+            .getJSONObject("speechConfig")
+            .getJSONObject("voiceConfig")
+            .getJSONObject("prebuiltVoiceConfig")
+            .getString("voiceName")
+        assertEquals("Aoede", voiceName)
+        val instruction = setup.getJSONObject("systemInstruction")
+            .getJSONArray("parts")
+            .getJSONObject(0)
+            .getString("text")
+        assertEquals("Giữ nguyên tên riêng Gemini.", instruction)
     }
 }

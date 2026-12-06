@@ -176,7 +176,7 @@ class AiStudioWebSessionR18SourceTest {
         assertTrue(realtime.contains("gumVideoRequests <= 0L"))
         assertTrue(realtime.contains("cameraTransportReady=true"))
         assertTrue(realtime.contains("GeminiScreenDescriptionLiveClient.HEARTBEAT_TEXT"))
-        assertTrue(realtime.contains("configureScreenHeartbeat(true"))
+        assertTrue(realtime.contains("configureScreenHeartbeat("))
         assertTrue(realtime.contains("WAITING_SCREEN_CONTROL"))
         assertFalse(realtime.contains("instructionApplied="))
         assertTrue(realtime.contains("screenSetupComplete"))

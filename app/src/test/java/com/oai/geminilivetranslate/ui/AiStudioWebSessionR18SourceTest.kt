@@ -85,7 +85,7 @@ class AiStudioWebSessionR18SourceTest {
         assertTrue(preferences.contains("gemini-3.5-transcribe"))
         assertTrue(preferences.contains("gemini-3.5-transcribe-live"))
         assertTrue(preferences.contains("gemini-3.5-flash-lite"))
-        assertTrue(preferences.contains("gemini-4-live"))
+        assertTrue(preferences.contains("gemini-3.7-flash"))
         assertTrue(catalog.contains("liveTranslate="))
         assertTrue(catalog.contains("liveTranscribe="))
         assertTrue(catalog.contains("fileTranscribe="))

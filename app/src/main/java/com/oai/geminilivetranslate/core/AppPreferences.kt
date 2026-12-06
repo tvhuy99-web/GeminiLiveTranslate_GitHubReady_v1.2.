@@ -220,6 +220,6 @@ class AppPreferences(context: Context) {
         const val TRANSCRIBE_FILE_MODEL = "gemini-3.5-transcribe"
         const val TRANSCRIBE_LIVE_MODEL = "gemini-3.5-transcribe-live"
         const val SUBTITLE_TRANSLATE_MODEL = "gemini-3.5-flash-lite"
-        const val VIDEO_DESCRIPTION_MODEL = "gemini-4-live"
+        const val VIDEO_DESCRIPTION_MODEL = "gemini-3.7-flash"
     }
 }

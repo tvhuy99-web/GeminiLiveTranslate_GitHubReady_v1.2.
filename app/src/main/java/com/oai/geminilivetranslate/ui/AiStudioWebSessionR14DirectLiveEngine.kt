@@ -53,7 +53,8 @@ object AiStudioWebSessionR14DirectLiveEngine {
     lastScreenAudioAt:0,
     interactionMode:false,
     domHeartbeatsSent:0,
-    interactionReqShapesLogged:0
+    interactionReqShapesLogged:0,
+    interactionStreamChunksLogged:0
   };
 
   function bridge(kind,payload){
@@ -119,6 +120,41 @@ object AiStudioWebSessionR14DirectLiveEngine {
       }
       emit('INTERACTION_REQ_SHAPE',{n:state.interactionReqShapesLogged,via:via||'?',method:String(method||''),bodyType:t,chars:typeof s==='string'?s.length:-1,keys:keys,reqShape:reqShape});
     }catch(_){}
+  }
+  function wrapInteractionReadableStream(body){
+    try{
+      if(!body||typeof body.pipeThrough!=='function'||typeof TransformStream!=='function')return body;
+      const decoder=new TextDecoder('utf-8',{fatal:false});
+      const ts=new TransformStream({
+        transform:function(chunk,controller){
+          try{
+            if(state.interactionStreamChunksLogged<5){
+              state.interactionStreamChunksLogged++;
+              const n=state.interactionStreamChunksLogged;
+              const isBytes=chunk instanceof Uint8Array||ArrayBuffer.isView(chunk)||chunk instanceof ArrayBuffer;
+              let bytes=-1,kind=chunk==null?'null':(chunk.constructor&&chunk.constructor.name||typeof chunk),reqShape='';
+              if(isBytes){
+                const view=chunk instanceof ArrayBuffer?new Uint8Array(chunk):new Uint8Array(chunk.buffer,chunk.byteOffset,chunk.byteLength);
+                bytes=view.byteLength;
+                const txt=decoder.decode(view,{stream:false});
+                const trimmed=txt.trim();
+                if(trimmed.charAt(0)==='['||trimmed.charAt(0)==='{'){
+                  try{reqShape=shapeVal(JSON.parse(trimmed),0).slice(0,420);}catch(_){reqShape='raw-json#'+trimmed.length+':'+trimmed.slice(0,180).replace(/[A-Za-z0-9+/=_-]{32,}/g,'<b64>');}
+                }else{
+                  reqShape=txt.slice(0,220).replace(/[A-Za-z0-9+/=_-]{32,}/g,'<b64>');
+                }
+              }else if(typeof chunk==='string'){
+                bytes=chunk.length;
+                reqShape=chunk.slice(0,220).replace(/[A-Za-z0-9+/=_-]{32,}/g,'<b64>');
+              }
+              emit('INTERACTION_STREAM_CHUNK',{n:n,bytes:bytes,kind:kind,reqShape:reqShape});
+            }
+          }catch(_){}
+          controller.enqueue(chunk);
+        }
+      });
+      return body.pipeThrough(ts);
+    }catch(_){return body;}
   }
   function validFrame(v){
     const s=String(v||'');
@@ -342,7 +378,7 @@ object AiStudioWebSessionR14DirectLiveEngine {
   }
   function arm(enabled){state.armed=enabled!==false;emit('ARM',{armed:state.armed,queueDepth:state.queue.length,templateObserved:state.templateObserved});return describe();}
   function clearQueue(){const n=state.queue.length;state.queue.length=0;emit('QUEUE_CLEARED',{cleared:n});return describe();}
-  function reset(){state.queue.length=0;state.latestVideo='';state.videoEnqueued=0;state.videoReplaced=0;state.videoDropped=0;state.armed=false;state.carrierRequests=0;state.carrierFrames=0;state.replacedFrames=0;state.rejectedFrames=0;state.droppedFrames=0;state.injectedRequests=0;state.injectedHttp2xx=0;state.injectedHttpError=0;state.injectedZeroStatusEnd=0;state.templateObserved=false;state.templateMime='';state.templatePayloadChars=0;state.lastCarrierAt=0;state.lastReplaceAt=0;state.lastStatus=0;state.screenHeartbeatEnabled=false;state.screenSetupComplete=false;state.screenHeartbeatText='';state.screenHeartbeatPending=false;state.screenTurnInFlight=false;state.screenHeartbeatsQueued=0;state.screenHeartbeatsInjected=0;state.screenAudioStreamEndsInjected=0;state.screenHeartbeatAudioCleared=0;state.screenHeartbeatProtocolErrors=0;state.screenTurnStallWarnings=0;state.lastScreenTurnStallLogAt=0;state.screenTurnCompletes=0;state.lastScreenHeartbeatAt=0;state.lastScreenAudioAt=0;state.interactionMode=false;state.domHeartbeatsSent=0;state.interactionReqShapesLogged=0;emit('RESET',{version:VERSION});return describe();}
+  function reset(){state.queue.length=0;state.latestVideo='';state.videoEnqueued=0;state.videoReplaced=0;state.videoDropped=0;state.armed=false;state.carrierRequests=0;state.carrierFrames=0;state.replacedFrames=0;state.rejectedFrames=0;state.droppedFrames=0;state.injectedRequests=0;state.injectedHttp2xx=0;state.injectedHttpError=0;state.injectedZeroStatusEnd=0;state.templateObserved=false;state.templateMime='';state.templatePayloadChars=0;state.lastCarrierAt=0;state.lastReplaceAt=0;state.lastStatus=0;state.screenHeartbeatEnabled=false;state.screenSetupComplete=false;state.screenHeartbeatText='';state.screenHeartbeatPending=false;state.screenTurnInFlight=false;state.screenHeartbeatsQueued=0;state.screenHeartbeatsInjected=0;state.screenAudioStreamEndsInjected=0;state.screenHeartbeatAudioCleared=0;state.screenHeartbeatProtocolErrors=0;state.screenTurnStallWarnings=0;state.lastScreenTurnStallLogAt=0;state.screenTurnCompletes=0;state.lastScreenHeartbeatAt=0;state.lastScreenAudioAt=0;state.interactionMode=false;state.domHeartbeatsSent=0;state.interactionReqShapesLogged=0;state.interactionStreamChunksLogged=0;emit('RESET',{version:VERSION});return describe();}
 
   try{
     const X=window.XMLHttpRequest;
@@ -411,6 +447,8 @@ object AiStudioWebSessionR14DirectLiveEngine {
             if(rewritten.replaced>0||rewritten.heartbeatInjected>0){
               nextInit=Object.assign({},init,{body:init.body instanceof URLSearchParams?new URLSearchParams(rewritten.body):rewritten.body});
             }
+          }else if(isInteractionBidi(rawUrl)&&init&&init.body&&typeof init.body.pipeThrough==='function'){
+            nextInit=Object.assign({},init,{body:wrapInteractionReadableStream(init.body),duplex:init.duplex||'half'});
           }
         }catch(_){}
         const promise=nativeFetch.call(this,input,nextInit);

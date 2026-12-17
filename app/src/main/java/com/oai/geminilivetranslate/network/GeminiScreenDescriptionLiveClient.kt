@@ -420,7 +420,9 @@ internal class GeminiScreenDescriptionLiveClient(
                         }
                 }
             }
-            if (serverContent.optBoolean("turnComplete", false)) {
+            val interactionStatus = serverContent.optString("interactionStatus").trim().uppercase()
+            val turnComplete = serverContent.optBoolean("turnComplete", false)
+            if (isTurnFinallyComplete(turnComplete = turnComplete, interactionStatus = interactionStatus)) {
                 turnInFlight.set(false)
                 listener.onTurnComplete()
                 if (goAwayRequested.get()) {
@@ -428,6 +430,12 @@ internal class GeminiScreenDescriptionLiveClient(
                     return@parse
                 }
                 drainPendingAfterTurn()
+            } else if (turnComplete && interactionStatus == "IN_PROGRESS") {
+                logger.log(
+                    3,
+                    TAG,
+                    "Nhận turnComplete trung gian khi interactionStatus=IN_PROGRESS; giữ cổng lượt",
+                )
             }
         }.onFailure {
             logger.log(0, TAG, "Không phân tích được thông điệp Live length=${text.length}", it)
@@ -569,7 +577,7 @@ internal class GeminiScreenDescriptionLiveClient(
             val instruction = customPrompt
                 ?.trim()
                 ?.takeIf(String::isNotBlank)
-                ?: systemInstruction(outputLanguage)
+                ?: systemInstruction(outputLanguage, proactiveVideo)
             val setup = JSONObject()
                 .put("model", "models/${model.ifBlank { MODEL }}")
                 .put("generationConfig", generationConfig)
@@ -627,7 +635,25 @@ internal class GeminiScreenDescriptionLiveClient(
             )
             .toString()
 
-        internal fun systemInstruction(outputLanguage: String): String = """
+        internal fun isTurnFinallyComplete(
+            turnComplete: Boolean,
+            interactionStatus: String = "",
+        ): Boolean {
+            val status = interactionStatus.trim().uppercase()
+            if (status == "IN_PROGRESS") return false
+            return turnComplete || status == "IDLE"
+        }
+
+        internal fun systemInstruction(
+            outputLanguage: String,
+            proactiveVideo: Boolean = true,
+        ): String {
+            val cadenceLine = if (proactiveVideo) {
+                "- Ở chế độ chủ động quan sát, không chờ lời nhắc định kỳ; chỉ lên tiếng khi xuất hiện thay đổi có ý nghĩa."
+            } else {
+                "- Mỗi heartbeat chỉ là một nhịp quan sát, không phải yêu cầu bắt buộc phải nói."
+            }
+            return """
             Bạn là hệ thống thuyết minh hình ảnh theo thời gian thực dành cho người đang xem màn hình.
 
             MỤC TIÊU
@@ -657,7 +683,7 @@ internal class GeminiScreenDescriptionLiveClient(
             - Biểu cảm và cử chỉ chỉ khi chúng nhìn thấy đủ rõ và thực sự có ý nghĩa.
 
             NHỊP THUYẾT MINH
-            - Mỗi heartbeat chỉ là một nhịp quan sát, không phải yêu cầu bắt buộc phải nói.
+            $cadenceLine
             - Nếu cảnh gần như không đổi so với mô tả gần nhất, hãy kết thúc lượt mà không tạo lời nói.
             - Nếu đang có nhiều thay đổi, ưu tiên thông tin mới nhất và quan trọng nhất.
             - Không kéo dài một mô tả cũ khi cảnh đã chuyển sang sự kiện mới.
@@ -667,5 +693,6 @@ internal class GeminiScreenDescriptionLiveClient(
             Tránh mở đầu lặp đi lặp lại bằng “Tôi thấy”, “Trong hình ảnh này”, “Ở khung hình hiện tại”.
             Mục tiêu là nhanh, chính xác, tự nhiên, không lặp và luôn bám sát điều đang xảy ra ngay lúc này.
         """.trimIndent()
+        }
     }
 }

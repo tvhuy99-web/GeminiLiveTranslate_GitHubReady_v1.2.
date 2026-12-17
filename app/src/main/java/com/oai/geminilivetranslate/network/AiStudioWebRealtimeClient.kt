@@ -1160,6 +1160,7 @@ internal class AiStudioWebRealtimeClient(
                     kind == "R14_SCREEN_TURN_COMPLETE" ->
                     logger.log(if (kind.contains("ERROR")) 1 else 3, "AiStudioTransport", "JS_$kind ${safe(text, 1200)}")
                 kind == "R14_INTERACTION_REQ_SHAPE" ||
+                    kind == "R14_INTERACTION_STREAM_CHUNK" ||
                     kind == "R14_SCREEN_HEARTBEAT_DOM_SENT" ->
                     logger.log(2, "AiStudioTransport", "JS_$kind ${safe(text, 1200)}")
                 kind == "R16_INTERACTION_SHAPE" ->

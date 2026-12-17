@@ -982,7 +982,7 @@ internal class AiStudioWebRealtimeClient(
             if (screen == null) {
                 logScreenSetupGate(
                     "screen-state-missing",
-                    "serverSetupSeen=$serverSetupSeen heartbeatSetupComplete=$heartbeatSetupComplete frameCalls=${screenFrameCalls.get()}",
+                    "serverSetupSeen=$serverSetupSeen needsScreenHeartbeat=$needsScreenHeartbeat frameCalls=${screenFrameCalls.get()}",
                 )
                 return
             }

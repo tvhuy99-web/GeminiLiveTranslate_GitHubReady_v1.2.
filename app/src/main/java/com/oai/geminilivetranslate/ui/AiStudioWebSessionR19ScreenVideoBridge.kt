@@ -897,6 +897,17 @@ object AiStudioWebSessionR19ScreenVideoBridge {
         if(score>bestScore){bestScore=score;best=el;}
       }
       if(!best)return {ok:false,reason:'composer-not-found'};
+      if(state.domHeartbeatsSent===0&&state.domHeartbeatSkips===0){
+        const btns=[];
+        for(let i=0;i<all.length&&btns.length<12;i++){
+          const el=all[i];if(!visible(el))continue;
+          const t=tag(el),r=role(el);
+          if(t!=='BUTTON'&&r!=='button'&&r!=='switch'&&t!=='MAT-SLIDE-TOGGLE')continue;
+          const lbl=safe((attr(el,'aria-label')||'')+'|'+safe(el.textContent||'',40),60).trim();
+          if(lbl&&lbl!=='|')btns.push(t+':'+lbl);
+        }
+        diag('DOM_COMPOSER_PROBE',{tag:tag(best),ph:safe(attr(best,'placeholder'),60),aria:safe(attr(best,'aria-label'),60),cls:safe(attr(best,'class'),80),buttons:btns});
+      }
       if(!setNativeInputValue(best,String(text||'')))return {ok:false,reason:'set-value-failed'};
       let sendBtn=null,sendScore=-1;
       let bestTop=0;try{bestTop=best.getBoundingClientRect().top;}catch(_){}

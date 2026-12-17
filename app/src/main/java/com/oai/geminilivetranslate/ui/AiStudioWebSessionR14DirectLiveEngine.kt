@@ -63,7 +63,7 @@ object AiStudioWebSessionR14DirectLiveEngine {
     try{const u=new URL(String(raw||''),location.href);return {host:String(u.host||''),path:String(u.pathname||'').slice(0,500)};}
     catch(_){return {host:'',path:''};}
   }
-  function isBidi(raw){const u=safeUrl(raw);return /webchannel/i.test(u.host)&&/\/v1\/bidiGenerateContent/i.test(u.path);}
+  function isBidi(raw){const u=safeUrl(raw);return /webchannel/i.test(u.host)&&/\/v1\/(?:bidiGenerateContent|createInteractionBidiStream)/i.test(u.path);}
   function validFrame(v){
     const s=String(v||'');
     if(s.length<4||s.length>12000||s.length%4!==0)return false;
@@ -307,6 +307,47 @@ object AiStudioWebSessionR14DirectLiveEngine {
       emit('HOOK',{target:'XMLHttpRequest'});
     }
   }catch(e){emit('HOOK_ERROR',{target:'XMLHttpRequest',name:String(e&&e.name||'Error')});}
+
+  try{
+    const nativeFetch=window.fetch;
+    if(typeof nativeFetch==='function'&&!nativeFetch.__aisR14Wrapped){
+      const wrappedFetch=function(input,init){
+        let rawUrl='';
+        try{rawUrl=typeof input==='string'?input:(input&&typeof input.url==='string'?input.url:'');}catch(_){}
+        if(!isBidi(rawUrl))return nativeFetch.apply(this,arguments);
+        let nextInit=init;
+        let rewritten=null;
+        try{
+          if(init&&typeof init.body==='string'){
+            rewritten=rewriteEnvelope(init.body);
+            if(rewritten.replaced>0||rewritten.heartbeatInjected>0){
+              nextInit=Object.assign({},init,{body:rewritten.body});
+            }
+          }
+        }catch(_){}
+        const promise=nativeFetch.call(this,input,nextInit);
+        if(rewritten&&(rewritten.replaced>0||rewritten.heartbeatInjected>0)&&promise&&typeof promise.then==='function'){
+          promise.then(function(res){
+            try{
+              const status=Number(res&&res.status||0);
+              if(status>0)state.lastStatus=status;
+              if(status>=200&&status<300){
+                state.injectedHttp2xx++;
+                emit('INJECT_HTTP_2XX',{status:status,readyState:4,phase:'fetch',replaced:rewritten.replaced,heartbeatInjected:rewritten.heartbeatInjected||0,queueDepth:state.queue.length,total2xx:state.injectedHttp2xx,screenTurnInFlight:state.screenTurnInFlight});
+              }else if(status>=400){
+                state.injectedHttpError++;
+                emit('INJECT_HTTP_ERROR',{status:status,readyState:4,phase:'fetch',replaced:rewritten.replaced,heartbeatInjected:rewritten.heartbeatInjected||0,queueDepth:state.queue.length,totalErrors:state.injectedHttpError,screenTurnInFlight:state.screenTurnInFlight});
+              }
+            }catch(_){}
+          }).catch(function(){});
+        }
+        return promise;
+      };
+      wrappedFetch.__aisR14Wrapped=true;
+      window.fetch=wrappedFetch;
+      emit('HOOK',{target:'fetch'});
+    }
+  }catch(e){emit('HOOK_ERROR',{target:'fetch',name:String(e&&e.name||'Error')});}
 
   window.__AIS_LIVE_DIRECT_ENGINE__={version:VERSION,describe:describe,enqueuePcmBase64:enqueue,enqueueVideoBase64:enqueueVideo,configureScreenHeartbeat:configureScreenHeartbeat,markScreenSetupComplete:markScreenSetupComplete,queueScreenHeartbeat:queueScreenHeartbeat,onScreenTurnComplete:onScreenTurnComplete,arm:arm,clearQueue:clearQueue,reset:reset};
   emit('ENGINE_INSTALLED',{version:VERSION,frameBytes:1280,frameMs:40,maxQueue:MAX_QUEUE,host:safeUrl(location.href).host});

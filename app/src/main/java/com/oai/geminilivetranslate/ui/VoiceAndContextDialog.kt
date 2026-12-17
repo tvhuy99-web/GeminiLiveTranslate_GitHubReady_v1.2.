@@ -220,11 +220,7 @@ object VoiceAndContextDialog {
         }
         root.addView(contextInput)
 
-        val defaultVoiceLabel = if (liveScreenDescription) {
-            "Mặc định (Gemini 4 Live)"
-        } else {
-            "Mặc định (Nhân bản giọng gốc)"
-        }
+        val defaultVoiceLabel = "Mặc định (Nhân bản giọng gốc)"
 
         fun refreshVoiceButtonStates() {
             val defaultBtn = defaultVoiceButton
@@ -291,21 +287,25 @@ object VoiceAndContextDialog {
             voiceListContainer.removeAllViews()
             rowBindings.clear()
 
-            val defaultBtn = Button(activity).apply {
-                isAllCaps = false
-                minHeight = dp(48)
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                )
-                setOnClickListener {
-                    selectedVoice = ""
-                    refreshVoiceButtonStates()
+            if (!liveScreenDescription) {
+                val defaultBtn = Button(activity).apply {
+                    isAllCaps = false
+                    minHeight = dp(48)
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    )
+                    setOnClickListener {
+                        selectedVoice = ""
+                        refreshVoiceButtonStates()
+                    }
                 }
+                defaultVoiceButton = defaultBtn
+                voiceListContainer.addView(defaultBtn)
+            } else {
+                defaultVoiceButton = null
             }
-            defaultVoiceButton = defaultBtn
-            voiceListContainer.addView(defaultBtn)
 
             val q = filterQuery.trim().lowercase()
             val filtered = if (q.isEmpty()) {

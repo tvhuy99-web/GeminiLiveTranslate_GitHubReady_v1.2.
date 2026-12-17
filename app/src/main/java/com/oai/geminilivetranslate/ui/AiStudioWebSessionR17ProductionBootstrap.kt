@@ -210,8 +210,25 @@ object AiStudioWebSessionR17ProductionBootstrap {
     try{
       const X=window.XMLHttpRequest;if(!X||!X.prototype)return;const p=X.prototype;if(p.send&&p.send.__aisR176SetupGuard){state.modelGuardInstalled=true;return;}
       const currentOpen=p.open,currentSend=p.send;p.open=function(method,url){try{this.__aisR176Url=String(url||'');}catch(_){}return currentOpen.apply(this,arguments);};
-      const wrapped=function(body){let next=body;try{if(String(this.__aisR176Url||'').indexOf('/v1/bidiGenerateContent')>=0)next=rewriteSetupBody(body);}catch(_){}return currentSend.call(this,next);};
-      wrapped.__aisR176SetupGuard=true;p.send=wrapped;state.modelGuardInstalled=true;diag('HOOK',{target:'bidi-model-language-guard'});
+      const isBidiUrl=function(u){const s=String(u||'');return s.indexOf('/v1/bidiGenerateContent')>=0||s.indexOf('/v1/createInteractionBidiStream')>=0;};
+      const wrapped=function(body){let next=body;try{if(isBidiUrl(this.__aisR176Url))next=rewriteSetupBody(body);}catch(_){}return currentSend.call(this,next);};
+      wrapped.__aisR176SetupGuard=true;p.send=wrapped;
+      const nf=window.fetch;
+      if(typeof nf==='function'&&!nf.__aisR176SetupGuard){
+        const wf=function(input,init){
+          let nextInit=init;
+          try{
+            const rawUrl=typeof input==='string'?input:(input&&typeof input.url==='string'?input.url:'');
+            if(isBidiUrl(rawUrl)&&init&&init.body!=null){
+              const nb=rewriteSetupBody(init.body);
+              if(nb!==init.body)nextInit=Object.assign({},init,{body:nb});
+            }
+          }catch(_){}
+          return nf.call(this,input,nextInit);
+        };
+        wf.__aisR176SetupGuard=true;window.fetch=wf;
+      }
+      state.modelGuardInstalled=true;diag('HOOK',{target:'bidi-model-language-guard'});
     }catch(e){diag('HOOK_ERROR',{target:'bidi-model-language-guard',name:String(e&&e.name||'Error')});}
   }
   function buildSyntheticCarrier(){

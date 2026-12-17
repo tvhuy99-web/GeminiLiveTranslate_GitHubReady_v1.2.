@@ -315,6 +315,7 @@ class LiveVideoDescriptionService : Service() {
             voiceLanguage = preferences.loadScreenDescriptionVoiceLanguage(),
             proactiveVideo = preferences.loadProactiveVideoEnabled(),
             model = activeModel,
+            micEnabled = activeMicEnabled,
         )
         liveClient = client
         logger.log(

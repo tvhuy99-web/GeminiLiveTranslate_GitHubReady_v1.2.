@@ -809,7 +809,7 @@ internal class AiStudioWebRealtimeClient(
         val directScreenCall = if (screenDescription) {
             "(window.__AIS_LIVE_DIRECT_ENGINE__&&typeof window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat==='function'?window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat($heartbeatEnabledJs,$screenHeartbeat,$requestedVoice,$requestedPrompt):({ok:false,error:'r14-screen-heartbeat-not-installed'}))"
         } else {
-            "null"
+            "(window.__AIS_LIVE_DIRECT_ENGINE__&&typeof window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat==='function'?window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat(false,'',$requestedVoice,$requestedPrompt):null)"
         }
         val proactiveSyncCall = if (screenDescription) {
             "(window.__AIS_R19_SCREEN_VIDEO__&&typeof window.__AIS_R19_SCREEN_VIDEO__.setProactiveVideo==='function'?window.__AIS_R19_SCREEN_VIDEO__.setProactiveVideo($proactiveJs):null)"

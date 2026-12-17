@@ -22,14 +22,16 @@ class AiStudioBackgroundTimingSourceTest {
     }
 
     @Test
-    fun realtimeAiStudioModesProtectWebViewAndSuppressBackgroundStaleTimeouts() {
+    fun directWebChannelEngineProtectsWaaWebViewAndRunsTransportInKotlin() {
         val live = source("src/main/java/com/oai/geminilivetranslate/network/AiStudioWebRealtimeClient.kt")
-        assertTrue(live.contains("2026-09-18-production-ai-studio-live-r9-camera-ready-gate"))
-        assertTrue(live.contains("RENDERER_PRIORITY_IMPORTANT"))
-        assertTrue(live.contains("R38_LIVE_WEBVIEW_BACKGROUND_POLICY"))
-        assertTrue(live.contains("R38_LIVE_BACKGROUND_DEFER"))
-        assertTrue(live.contains("R38_LIVE_SCHEDULER_GAP"))
-        assertTrue(live.contains("!suppressTimeouts && !setupDelivered.get()"))
-        assertTrue(live.contains("!suppressTimeouts && setupDelivered.get()"))
+        val waaHost = source("src/main/java/com/oai/geminilivetranslate/network/AiStudioWaaWebViewHost.kt")
+        val transport = source("src/main/java/com/oai/geminilivetranslate/network/AiStudioWebChannelTransport.kt")
+
+        assertTrue(live.contains("2026-12-17-direct-webchannel-bidi-v1"))
+        assertTrue(live.contains("AiStudioWaaWebViewHost"))
+        assertTrue(live.contains("AiStudioWebChannelTransport"))
+        assertTrue(waaHost.contains("RENDERER_PRIORITY_IMPORTANT"))
+        assertTrue(transport.contains("BACKCHANNEL_RECONNECT_AFTER_EOF"))
+        assertTrue(transport.contains("WEBCHANNEL_HANDSHAKE"))
     }
 }

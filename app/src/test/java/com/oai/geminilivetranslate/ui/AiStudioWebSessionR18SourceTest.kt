@@ -127,70 +127,44 @@ class AiStudioWebSessionR18SourceTest {
     }
 
     @Test
-    fun hiddenLiveBackendUsesIsolatedWebViewAndBoundedVerifiedBootstrapRecovery() {
+    fun realtimeBackendUsesDirectWebChannelAndUltraThinWaaHostWithoutDomClicking() {
         val realtime = source("network/AiStudioWebRealtimeClient.kt")
-        assertTrue(realtime.contains("isolatedLiveHost=true"))
-        assertTrue(realtime.contains("val created = WebView(appContext)"))
-        assertTrue(realtime.contains("AiStudioWebSessionR14DirectLiveEngine.DOCUMENT_START"))
-        assertTrue(realtime.contains("AiStudioWebSessionR16LiveOutputEngine.DOCUMENT_START"))
-        assertTrue(realtime.contains("AiStudioWebSessionR17ProductionBootstrap.DOCUMENT_START"))
-        assertTrue(realtime.contains("bootstrapProbeScript"))
-        assertTrue(realtime.contains("RECOVERY_BEGIN"))
-        assertTrue(realtime.contains("RECOVERY_OK"))
-        assertTrue(realtime.contains("RECOVERY_FAILED"))
-        assertTrue(realtime.contains("R17_BOOTSTRAP_INSTALL_FAILED"))
-        assertTrue(realtime.contains("MAX_BOOTSTRAP_RECOVERY_ATTEMPTS = 5"))
-        assertTrue(realtime.contains("START_SESSION_RECOVERY"))
-        assertTrue(realtime.contains("MAX_START_SESSION_RECOVERY_ATTEMPTS = 2"))
-        assertTrue(realtime.contains("generation != pageGeneration"))
+        val waaHost = source("network/AiStudioWaaWebViewHost.kt")
+        val transport = source("network/AiStudioWebChannelTransport.kt")
+
+        assertTrue(realtime.contains("AiStudioWaaWebViewHost"))
+        assertTrue(realtime.contains("AiStudioSessionAuthProvider"))
+        assertTrue(realtime.contains("AiStudioWebChannelTransport"))
+        assertTrue(realtime.contains("AiStudioBidiJspbCodec"))
+        assertFalse(realtime.contains("AiStudioWebSessionR17ProductionBootstrap"))
+        assertFalse(realtime.contains("AiStudioWebSessionR19ScreenVideoBridge"))
+        assertFalse(realtime.contains("AiStudioNativeTapDebugSupport"))
         assertFalse(realtime.contains("AiStudioWebSessionExecutor"))
         assertFalse(realtime.contains("AiStudioWebSessionLabScripts"))
         assertFalse(realtime.contains("AiStudioWebSessionAdaptiveRuntime"))
         assertFalse(realtime.contains("AiStudioWebSessionR11SubmitTargetFix"))
+
+        assertTrue(waaHost.contains("val wv = WebView(appContext)"))
+        assertTrue(waaHost.contains("Waa/Create"))
+        assertTrue(transport.contains("/v1/bidiGenerateContent"))
+        assertTrue(transport.contains("BACKCHANNEL_OPEN"))
+        assertTrue(transport.contains("FORWARD_ACK_OK"))
     }
 
     @Test
-    fun screenDescriptionCameraTapAndReadyGateRequireRealVideoAttachment() {
-        val nativeTap = source("network/AiStudioNativeTapDebugSupport.kt")
-        val screenBridge = source("ui/AiStudioWebSessionR19ScreenVideoBridge.kt")
+    fun directWebChannelSupportsScreenDescriptionTranslateAndTranscribe() {
         val realtime = source("network/AiStudioWebRealtimeClient.kt")
+        val codec = source("network/AiStudioBidiJspbCodec.kt")
 
-        assertTrue(nativeTap.contains("r18.12-per-purpose-touch-debounce"))
-        assertTrue(nativeTap.contains("lastTapAtByPurpose[purpose]"))
-        assertTrue(nativeTap.contains("NATIVE_TAP_DEBOUNCE_MS = 1_200L"))
-        assertFalse(nativeTap.contains("@Volatile private var lastTapAt = 0L"))
-
-        assertTrue(screenBridge.contains("r19.12-frame-heartbeat"))
-        assertTrue(screenBridge.contains("MAX_CAMERA_TAP_ATTEMPTS=2"))
-        assertTrue(screenBridge.contains("CAMERA_RETRY_NO_GUM_MS=3000"))
-        assertTrue(screenBridge.contains("'CAMERA_RETRY'"))
-        assertTrue(screenBridge.contains("'CAMERA_RETRY_EXHAUSTED'"))
-        assertTrue(screenBridge.contains("SILENT_AUDIO_READY"))
-        assertTrue(screenBridge.contains("allowRealMicInput"))
-        assertTrue(screenBridge.contains("realAudio:false,silentAudio:true"))
-
-        assertTrue(realtime.contains(".configure(true,false)"))
-        assertTrue(realtime.contains("val allowRealMic = !screenDescription"))
-        assertTrue(realtime.contains("WAITING_VIDEO_TRANSPORT"))
-        assertTrue(realtime.contains("cameraTransportReady"))
-        assertTrue(realtime.contains("gumVideoRequests <= 0L"))
-        assertTrue(realtime.contains("cameraTransportReady=true"))
+        assertTrue(realtime.contains("LiveProfile.SCREEN_DESCRIPTION"))
+        assertTrue(realtime.contains("LiveProfile.TRANSLATE"))
+        assertTrue(realtime.contains("LiveProfile.TRANSCRIBE"))
         assertTrue(realtime.contains("GeminiScreenDescriptionLiveClient.HEARTBEAT_TEXT"))
-        assertTrue(realtime.contains("configureScreenHeartbeat("))
-        assertTrue(realtime.contains("WAITING_SCREEN_CONTROL"))
-        assertFalse(realtime.contains("instructionApplied="))
-        assertTrue(realtime.contains("screenSetupComplete"))
-        val direct = source("ui/AiStudioWebSessionR14DirectLiveEngine.kt")
-        val output = source("ui/AiStudioWebSessionR16LiveOutputEngine.kt")
-        assertTrue(direct.contains("r14.5-postsetup-heartbeat"))
-        assertTrue(direct.contains("realtime[4]=state.screenHeartbeatText"))
-        assertTrue(direct.contains("SCREEN_HEARTBEAT_INJECTED"))
-        assertTrue(direct.contains("screenTurnInFlight"))
-        assertTrue(output.contains("r16.3-postsetup-heartbeat"))
-        assertTrue(output.contains("notifyDirectSetupComplete()"))
-        assertTrue(output.contains("notifyDirectTurnComplete()"))
-        assertTrue(direct.contains("markScreenSetupComplete"))
-        assertTrue(direct.contains("state.screenSetupComplete&&state.screenHeartbeatPending"))
+        assertTrue(realtime.contains("SCREEN_HEARTBEAT_TX"))
+        assertTrue(codec.contains("models/"))
+        assertTrue(codec.contains("gemini-live-1"))
+        assertTrue(codec.contains("gemini-4-live-translate"))
+        assertTrue(codec.contains("gemini-transcribe-live-1"))
     }
 
     @Test

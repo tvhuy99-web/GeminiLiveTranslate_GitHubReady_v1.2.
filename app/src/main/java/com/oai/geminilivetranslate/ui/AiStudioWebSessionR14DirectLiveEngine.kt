@@ -69,15 +69,55 @@ object AiStudioWebSessionR14DirectLiveEngine {
   }
   function isBidi(raw){const u=safeUrl(raw);return /webchannel/i.test(u.host)&&/\/v1\/(?:bidiGenerateContent|createInteractionBidiStream)/i.test(u.path);}
   function isInteractionBidi(raw){const u=safeUrl(raw);return /webchannel/i.test(u.host)&&/\/v1\/createInteractionBidiStream/i.test(u.path);}
-  function logInteractionReqShape(body){
-    if(state.interactionReqShapesLogged>=2||body==null)return;
+  function shapeVal(node,depth){
+    const d=depth||0;if(d>5)return '...';
+    if(node===null)return 'null';
+    if(Array.isArray(node))return '['+node.slice(0,12).map(function(x){return shapeVal(x,d+1);}).join(',')+(node.length>12?',...':'')+']#'+node.length;
+    if(typeof node==='string'){
+      if(node.length<=36&&!/^[A-Za-z0-9+/=_-]{28,}$/.test(node))return JSON.stringify(node);
+      if(/^audio\/|^image\//i.test(node))return JSON.stringify(node.slice(0,32));
+      return 'str#'+node.length;
+    }
+    if(typeof node==='number')return String(node);
+    if(typeof node==='boolean')return String(node);
+    if(typeof node==='object'){
+      const ks=Object.keys(node).sort().slice(0,15);
+      return '{'+ks.map(function(k){return k+':'+shapeVal(node[k],d+1);}).join(',')+'}';
+    }
+    return typeof node;
+  }
+  function logInteractionReqShape(body,via,method){
+    if(state.interactionReqShapesLogged>=3)return;
+    if(body==null&&String(method||'').toUpperCase()!=='POST')return;
     try{
       state.interactionReqShapesLogged++;
-      const t=typeof body==='string'?'string':(body instanceof URLSearchParams?'URLSearchParams':(body&&body.constructor&&body.constructor.name||typeof body));
-      let preview='';
-      if(typeof body==='string')preview=body.slice(0,120).replace(/[A-Za-z0-9+/=]{40,}/g,'<b64>');
-      else if(body instanceof URLSearchParams)preview=body.toString().slice(0,120).replace(/[A-Za-z0-9+/=]{40,}/g,'<b64>');
-      emit('INTERACTION_REQ_SHAPE',{n:state.interactionReqShapesLogged,bodyType:t,chars:typeof body==='string'?body.length:(body instanceof URLSearchParams?body.toString().length:-1),preview:preview});
+      const t=body==null?'null':(typeof body==='string'?'string':(body instanceof URLSearchParams?'URLSearchParams':(body&&body.constructor&&body.constructor.name||typeof body)));
+      let s=null;
+      if(typeof body==='string')s=body;
+      else if(body instanceof URLSearchParams)s=body.toString();
+      else if(body instanceof ArrayBuffer||ArrayBuffer.isView(body)){
+        try{s=new TextDecoder('utf-8').decode(body instanceof ArrayBuffer?new Uint8Array(body):body);}catch(_){}
+      }
+      let keys=[],reqShape='';
+      if(typeof s==='string'&&s.length){
+        if(s.charAt(0)==='['||s.charAt(0)==='{'){
+          try{reqShape=shapeVal(JSON.parse(s),0).slice(0,500);}catch(_){reqShape='raw-json#'+s.length;}
+        }else if(s.indexOf('=')>=0){
+          try{
+            const sp=new URLSearchParams(s);
+            sp.forEach(function(_,k){if(keys.length<8)keys.push(k);});
+            const d0=sp.get('req0___data__');
+            if(d0){
+              try{reqShape=shapeVal(JSON.parse(d0),0).slice(0,500);}catch(_){reqShape='req0-raw#'+d0.length;}
+            }else{
+              reqShape=s.slice(0,140).replace(/[A-Za-z0-9+/=]{32,}/g,'<b64>');
+            }
+          }catch(_){reqShape='qs-err#'+s.length;}
+        }else{
+          reqShape=s.slice(0,140).replace(/[A-Za-z0-9+/=]{32,}/g,'<b64>');
+        }
+      }
+      emit('INTERACTION_REQ_SHAPE',{n:state.interactionReqShapesLogged,via:via||'?',method:String(method||''),bodyType:t,chars:typeof s==='string'?s.length:-1,keys:keys,reqShape:reqShape});
     }catch(_){}
   }
   function validFrame(v){
@@ -313,7 +353,7 @@ object AiStudioWebSessionR14DirectLiveEngine {
       X.prototype.send=function(body){
         const xhr=this;const meta=xhr.__aisR14||{raw:'',method:'GET'};
         if(!isBidi(meta.raw))return nativeSend.apply(this,arguments);
-        if(isInteractionBidi(meta.raw)){state.interactionMode=true;logInteractionReqShape(body);}
+        if(isInteractionBidi(meta.raw)){state.interactionMode=true;logInteractionReqShape(body,'xhr',meta.method);}
         const bodyText=typeof body==='string'?body:(body instanceof URLSearchParams?body.toString():body);
         const rewritten=rewriteEnvelope(bodyText);
         if(rewritten.replaced>0||rewritten.heartbeatInjected>0){
@@ -361,7 +401,7 @@ object AiStudioWebSessionR14DirectLiveEngine {
         let rawUrl='';
         try{rawUrl=typeof input==='string'?input:(input&&typeof input.url==='string'?input.url:'');}catch(_){}
         if(!isBidi(rawUrl))return nativeFetch.apply(this,arguments);
-        if(isInteractionBidi(rawUrl)){state.interactionMode=true;logInteractionReqShape(init&&init.body);}
+        if(isInteractionBidi(rawUrl)){state.interactionMode=true;const fm=(init&&init.method)||(input&&input.method)||'GET';const fb=(init&&init.body!=null)?init.body:(input&&typeof input==='object'&&input.body!=null?input.body:null);logInteractionReqShape(fb,'fetch',fm);}
         let nextInit=init;
         let rewritten=null;
         try{

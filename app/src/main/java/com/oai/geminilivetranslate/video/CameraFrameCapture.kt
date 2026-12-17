@@ -172,10 +172,21 @@ class CameraFrameCapture(
 
     private fun rotateAndCompress(raw: ByteArray, rotationDegrees: Int): ByteArray {
         val norm = ((rotationDegrees % 360) + 360) % 360
-        if (norm == 0 && raw.size <= MAX_JPEG_BYTES) return raw
         val decoded = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return raw
-        val matrix = Matrix().apply { if (norm != 0) postRotate(norm.toFloat()) }
-        val rotated = if (norm != 0) {
+        val longEdge = maxOf(decoded.width, decoded.height)
+        val needsScale = longEdge > MAX_LONG_EDGE
+        if (norm == 0 && !needsScale && raw.size <= MAX_JPEG_BYTES) {
+            decoded.recycle()
+            return raw
+        }
+        val matrix = Matrix().apply {
+            if (needsScale) {
+                val scale = MAX_LONG_EDGE.toFloat() / longEdge.toFloat()
+                postScale(scale, scale)
+            }
+            if (norm != 0) postRotate(norm.toFloat())
+        }
+        val transformed = if (norm != 0 || needsScale) {
             Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
                 .also { if (it !== decoded) decoded.recycle() }
         } else {
@@ -183,10 +194,10 @@ class CameraFrameCapture(
         }
         return try {
             val out = ByteArrayOutputStream()
-            rotated.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+            transformed.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
             out.toByteArray()
         } finally {
-            rotated.recycle()
+            transformed.recycle()
         }
     }
 
@@ -220,7 +231,8 @@ class CameraFrameCapture(
     companion object {
         private const val TAG = "LiveCameraCapture"
         private const val MIN_FRAME_INTERVAL_MS = 1_000L
-        private const val JPEG_QUALITY = 88
-        private const val MAX_JPEG_BYTES = 450 * 1024
+        private const val MAX_LONG_EDGE = 1_024
+        private const val JPEG_QUALITY = 75
+        private const val MAX_JPEG_BYTES = 180 * 1024
     }
 }

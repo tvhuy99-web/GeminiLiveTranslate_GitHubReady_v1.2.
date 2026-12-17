@@ -163,7 +163,7 @@ class LiveVideoDescriptionService : Service() {
             initialJitterChunks = if (settings.qualityMode) settings.outputJitterTarget else 1,
             logger = logger,
             diagnosticName = "TranslatedPlayer-${settings.aiAudioStreamType}",
-            burstPrimingBytes = 9_600,
+            burstPrimingBytes = 11_520,
         )
         runCatching {
             player.setVolume(settings.translatedVolume)

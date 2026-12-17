@@ -37,6 +37,8 @@ object AiStudioWebSessionR16LiveOutputEngine {
   function isBidi(raw){const u=safeUrl(raw);return /webchannel/i.test(u.host)&&/\/v1\/(?:bidiGenerateContent|createInteractionBidiStream)/i.test(u.path);}
   function isInteractionBidi(raw){const u=safeUrl(raw);return /webchannel/i.test(u.host)&&/\/v1\/createInteractionBidiStream/i.test(u.path);}
   let interactionShapesLogged=0;
+  let interactionAudioMime='audio/pcm;rate=24000';
+  const interactionShapesSeen={};
   function validBase64(v){
     const s=String(v||'');
     return s.length>=4&&s.length<=300000&&s.length%4===0&&/^[A-Za-z0-9+/]+={0,2}$/.test(s);
@@ -159,8 +161,32 @@ object AiStudioWebSessionR16LiveOutputEngine {
     }
     return true;
   }
+  function scanInteractionNode(node,path,depth){
+    const d=depth||0;if(d>12||node==null)return false;
+    let foundAudio=false;
+    try{
+      if(typeof node==='string'){
+        if(isAudioMime(node)){interactionAudioMime=node;return false;}
+        if(node.length>=256&&validBase64(node)){
+          if(bridgeAudio(interactionAudioMime,node,path))return true;
+        }
+        return false;
+      }
+      if(Array.isArray(node)){
+        for(let i=0;i<node.length;i++){
+          if(scanInteractionNode(node[i],(path||[]).concat([i]),d+1))foundAudio=true;
+        }
+        return foundAudio;
+      }
+      if(typeof node==='object'){
+        handleKnownObject(node);
+      }
+    }catch(_){}
+    return foundAudio;
+  }
   function scanJspbEnvelope(root,isInteraction){
-    if(!Array.isArray(root))return;
+    if(!Array.isArray(root))return false;
+    let handledInteraction=false;
     try{
       for(let i=0;i<root.length;i++){
         const entry=root[i];
@@ -171,22 +197,28 @@ object AiStudioWebSessionR16LiveOutputEngine {
         for(let j=0;j<payloads.length;j++){
           const candidate=payloads[j];
           if(!Array.isArray(candidate))continue;
-          let handled=handleJspbServerMessage(candidate);
-          if(!handled&&Array.isArray(candidate[0]))handled=handleJspbServerMessage(candidate[0]);
-          if(!handled&&isInteraction){
+          if(isInteraction){
+            handledInteraction=true;
+            state.jspbServerMessages++;
             if(state.setupCompleteEvents===0){
               state.setupCompleteEvents++;
               bridgeSignal('setupComplete','true');
               notifyDirectSetupComplete();
             }
-            if(interactionShapesLogged<3){
+            const sig=shape(candidate,0).slice(0,240);
+            if(interactionShapesLogged<5&&!interactionShapesSeen[sig]){
+              interactionShapesSeen[sig]=true;
               interactionShapesLogged++;
-              diag('INTERACTION_SHAPE',{n:interactionShapesLogged,shape:shape(candidate,0).slice(0,240)});
+              diag('INTERACTION_SHAPE',{n:interactionShapesLogged,shape:sig});
             }
+            scanInteractionNode(candidate,['interaction',j],0);
+          }else{
+            handleJspbServerMessage(candidate);
           }
         }
       }
     }catch(_){}
+    return handledInteraction;
   }
   function handleKnownObject(obj){
     if(!obj||typeof obj!=='object'||Array.isArray(obj))return;
@@ -268,8 +300,8 @@ object AiStudioWebSessionR16LiveOutputEngine {
       const parsed=JSON.parse(payload);state.parsedChunks++;state.lastChunkAt=Date.now();
       const sig=shape(parsed,0).slice(0,3500);
       if(sig!==state.lastShape){state.lastShape=sig;diag('MESSAGE_SHAPE',{ordinal:state.parsedChunks,chars:payload.length,shape:sig});}
-      scanJspbEnvelope(parsed,!!isInteraction);
-      scan(parsed,[],0);
+      const handledInteraction=scanJspbEnvelope(parsed,!!isInteraction);
+      if(!handledInteraction)scan(parsed,[],0);
     }catch(e){state.parseErrors++;if(state.parseErrors<=3||state.parseErrors%50===0)diag('CHUNK_PARSE_ERROR',{chars:String(payload||'').length,count:state.parseErrors,name:String(e&&e.name||'Error')});}
   }
   function consume(meta,text,finalState){

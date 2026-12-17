@@ -60,6 +60,17 @@ class StreamingPcmPlayer(
             }
         },
     )
+    private val usesRingBuffer = !usesOriginalDeadlineQueue && burstPrimingBytes > 0
+    private val ringLock = Object()
+    private val ringBuffer = if (usesRingBuffer) ByteArray(sampleRate * 2 * RING_BUFFER_SECONDS) else ByteArray(0)
+    private var ringHead = 0
+    private var ringSize = 0
+    private var ringStartedAt = 0L
+    private var ringLastArrival = 0L
+    private var ringPriming = true
+    private var ringClosed = false
+    @Volatile private var ringThread: Thread? = null
+
     private val paused = AtomicBoolean(false)
     private val pauseLock = Any()
     private val pausedBacklog = ArrayDeque<ByteArray>()
@@ -71,11 +82,15 @@ class StreamingPcmPlayer(
     private var worker: Job? = null
 
     fun start() {
-        if (worker?.isActive == true) return
+        if (worker?.isActive == true || ringThread?.isAlive == true) return
         val channelMask = AudioFormat.CHANNEL_OUT_MONO
         val minimum = AudioTrack.getMinBufferSize(sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
         require(minimum > 0) { "AudioTrack không hỗ trợ sampleRate=$sampleRate, minBuffer=$minimum" }
-        val chosenBuffer = maxOf(minimum, bufferBytes).coerceAtLeast(sampleRate / 2)
+        val chosenBuffer = if (usesRingBuffer) {
+            maxOf(minimum * 2, RING_AUDIO_TRACK_MIN_BYTES)
+        } else {
+            maxOf(minimum, bufferBytes).coerceAtLeast(sampleRate / 2)
+        }
         val resolvedUsage = resolveUsage()
         track = AudioTrack.Builder()
             .setAudioAttributes(
@@ -100,6 +115,21 @@ class StreamingPcmPlayer(
                 applyPlaybackSpeed(it, playbackSpeed)
                 logger?.log(2, diagnosticName, "Khởi tạo AudioTrack sampleRate=$sampleRate bufferBytes=$chosenBuffer sessionId=${it.audioSessionId} jitter=$initialJitterChunks speed=${formatSpeed(playbackSpeed)}x usage=$resolvedUsage deadlineQueue=$usesOriginalDeadlineQueue")
             }
+        if (usesRingBuffer) {
+            synchronized(ringLock) {
+                ringClosed = false
+                ringHead = 0
+                ringSize = 0
+                ringPriming = true
+                ringStartedAt = 0L
+                ringLastArrival = 0L
+            }
+            ringThread = Thread({ runRingBufferThread() }, "DuplexPcmPlayer").apply {
+                isDaemon = true
+                start()
+            }
+            return
+        }
         worker = scope.launch {
             runCatching {
                 if (usesOriginalDeadlineQueue) {
@@ -132,6 +162,10 @@ class StreamingPcmPlayer(
             return
         }
 
+        if (usesRingBuffer) {
+            offerRingBuffer(data)
+            return
+        }
         val copy = data.copyOf()
         synchronized(pauseLock) {
             if (paused.get()) {
@@ -188,6 +222,13 @@ class StreamingPcmPlayer(
             return
         }
 
+        if (usesRingBuffer) {
+            if (!paused.compareAndSet(false, true)) return
+            runCatching { track?.pause() }
+            synchronized(ringLock) { ringLock.notifyAll() }
+            logger?.log(2, diagnosticName, "Tạm dừng phát ring buffer bytes=$ringSize")
+            return
+        }
         var moved = 0
         synchronized(pauseLock) {
             if (!paused.compareAndSet(false, true)) return
@@ -215,6 +256,9 @@ class StreamingPcmPlayer(
         }
         runCatching { track?.play() }
         track?.let { applyPlaybackSpeed(it, playbackSpeed) }
+        if (usesRingBuffer) {
+            synchronized(ringLock) { ringLock.notifyAll() }
+        }
         if (usesOriginalDeadlineQueue) {
             val scheduled = originalDeadlineQueue?.stats()
             logger?.log(
@@ -246,6 +290,20 @@ class StreamingPcmPlayer(
             return
         }
 
+        if (usesRingBuffer) {
+            val droppedBytes: Int
+            synchronized(ringLock) {
+                droppedBytes = ringSize
+                ringHead = 0
+                ringSize = 0
+                ringPriming = true
+                ringStartedAt = 0L
+                ringLock.notifyAll()
+            }
+            runCatching { track?.flush() }
+            logger?.log(2, diagnosticName, "Xả ring buffer bytes=$droppedBytes")
+            return
+        }
         var removed = 0
         while (queue.tryReceive().isSuccess) removed++
         var pausedRemoved = 0
@@ -278,6 +336,16 @@ class StreamingPcmPlayer(
             diagnosticName,
             "Dừng AudioTrack writtenBytes=${stats.writtenBytes} dropped=${stats.droppedChunks} pausedDropped=${stats.pausedBacklogDroppedChunks} pausedBuffered=${stats.pausedBacklogChunks} scheduled=${scheduled?.queuedChunks ?: 0} scheduledBytes=${scheduled?.queuedBytes ?: 0} underruns=$underruns speed=${formatSpeed(playbackSpeed)}x",
         )
+        if (usesRingBuffer) {
+            synchronized(ringLock) {
+                ringClosed = true
+                ringHead = 0
+                ringSize = 0
+                ringLock.notifyAll()
+            }
+            ringThread?.interrupt()
+            ringThread = null
+        }
         worker?.cancel()
         worker = null
         queue.close()
@@ -296,10 +364,7 @@ class StreamingPcmPlayer(
 
     private suspend fun runStandardWorker() {
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
-        if (burstPrimingBytes > 0) {
-            runBurstPrimedWorker()
-            return
-        }
+
         val prebuffer = ArrayList<ByteArray>()
         val first = receiveNextChunk() ?: return
         prebuffer.add(first)
@@ -314,51 +379,144 @@ class StreamingPcmPlayer(
         }
     }
 
-    private suspend fun runBurstPrimedWorker() {
-        var carryByte: Byte? = null
-        var lastWriteAt = 0L
-        while (scope.isActive) {
-            val first = receiveNextChunk() ?: break
-            val now = SystemClock.elapsedRealtime()
-            val needsPrime = lastWriteAt == 0L || (now - lastWriteAt) >= BURST_IDLE_REPRIME_MS
-            if (!needsPrime) {
-                carryByte = writeAligned(first, carryByte)
-                lastWriteAt = SystemClock.elapsedRealtime()
-                continue
+    private fun offerRingBuffer(data: ByteArray) {
+        if (data.isEmpty()) return
+        val now = SystemClock.elapsedRealtime()
+        synchronized(ringLock) {
+            if (ringClosed) return
+            val capacity = ringBuffer.size
+            if (data.size >= capacity) {
+                val keep = (capacity and -2)
+                val srcOffset = data.size - keep
+                data.copyInto(ringBuffer, 0, srcOffset, data.size)
+                ringHead = 0
+                ringSize = keep
+                ringStartedAt = now
+                ringLastArrival = now
+                ringPriming = false
+                recordRingDrop()
+                ringLock.notifyAll()
+                return
             }
-            val burst = ArrayList<ByteArray>()
-            burst.add(first)
-            var totalBytes = first.size + (if (carryByte != null) 1 else 0)
-            val primeDeadline = now + BURST_PRIMING_MAX_WAIT_MS
-            while (scope.isActive && totalBytes < burstPrimingBytes) {
-                val remaining = primeDeadline - SystemClock.elapsedRealtime()
-                if (remaining <= 0L) break
-                val next = withTimeoutOrNull(remaining) { receiveNextChunk() } ?: break
-                burst.add(next)
-                totalBytes += next.size
+            val overflow = ringSize + data.size - capacity
+            if (overflow > 0) {
+                val dropBytes = (overflow + 1) and -2
+                val actualDrop = minOf(dropBytes, ringSize)
+                ringHead = (ringHead + actualDrop) % capacity
+                ringSize -= actualDrop
+                recordRingDrop()
             }
-            for (chunk in burst) {
-                carryByte = writeAligned(chunk, carryByte)
+            if (ringSize == 0 && (ringLastArrival == 0L || now - ringLastArrival >= BURST_IDLE_REPRIME_MS)) {
+                ringPriming = true
             }
-            lastWriteAt = SystemClock.elapsedRealtime()
+            if (ringSize == 0) {
+                ringStartedAt = now
+            }
+            ringLastArrival = now
+            val tail = (ringHead + ringSize) % capacity
+            val firstPart = minOf(data.size, capacity - tail)
+            data.copyInto(ringBuffer, tail, 0, firstPart)
+            if (firstPart < data.size) {
+                data.copyInto(ringBuffer, 0, firstPart, data.size)
+            }
+            ringSize += data.size
+            ringLock.notifyAll()
         }
     }
 
-    private fun writeAligned(chunk: ByteArray, carry: Byte?): Byte? {
-        if (chunk.isEmpty()) return carry
-        val combined = if (carry != null) {
-            ByteArray(chunk.size + 1).also {
-                it[0] = carry
-                chunk.copyInto(it, destinationOffset = 1)
+    private fun recordRingDrop() {
+        val dropped = droppedChunks.incrementAndGet()
+        if (dropped == 1L || dropped % 25L == 0L) {
+            logger?.log(1, diagnosticName, "Audio ring buffer tràn 8s; bỏ dữ liệu cũ dropped=$dropped")
+        }
+    }
+
+    private fun ringDelayMsLocked(now: Long): Long {
+        if (ringSize < 2) return Long.MAX_VALUE
+        if (!ringPriming || ringSize >= burstPrimingBytes) return 0L
+        return (ringStartedAt + BURST_PRIMING_MAX_WAIT_MS - now).coerceAtLeast(0L)
+    }
+
+    private fun readRingBlockLocked(dest: ByteArray): Int {
+        ringPriming = false
+        val bytes = minOf(ringSize, dest.size) and -2
+        if (bytes <= 0) return 0
+        val capacity = ringBuffer.size
+        val firstPart = minOf(bytes, capacity - ringHead)
+        ringBuffer.copyInto(dest, 0, ringHead, ringHead + firstPart)
+        if (firstPart < bytes) {
+            ringBuffer.copyInto(dest, firstPart, 0, bytes - firstPart)
+        }
+        ringHead = (ringHead + bytes) % capacity
+        ringSize -= bytes
+        return bytes
+    }
+
+    private fun runRingBufferThread() {
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
+        val audioTrack = track ?: return
+        val block = ByteArray(RING_WRITE_BLOCK_BYTES)
+        val tail = ByteArray((audioTrack.bufferSizeInFrames * 2).coerceIn(RING_WRITE_BLOCK_BYTES, 32_768))
+        var drainAt = 0L
+        try {
+            while (true) {
+                val count: Int = synchronized(ringLock) {
+                    while (!ringClosed) {
+                        if (paused.get()) {
+                            ringLock.wait(50L)
+                            continue
+                        }
+                        val now = SystemClock.elapsedRealtime()
+                        val delayMs = ringDelayMsLocked(now)
+                        if (delayMs == 0L) {
+                            return@synchronized readRingBlockLocked(block)
+                        }
+                        if (delayMs == Long.MAX_VALUE && drainAt != 0L) {
+                            if (now >= drainAt) return@synchronized 0
+                            ringLock.wait((drainAt - now).coerceAtLeast(1L))
+                        } else if (delayMs == Long.MAX_VALUE) {
+                            ringLock.wait()
+                        } else {
+                            ringLock.wait(delayMs.coerceAtLeast(1L))
+                        }
+                    }
+                    -1
+                }
+                if (count < 0) break
+                if (count == 0) {
+                    writeRangeBlocking(audioTrack, tail, tail.size)
+                    drainAt = 0L
+                } else {
+                    writeRangeBlocking(audioTrack, block, count)
+                    drainAt = SystemClock.elapsedRealtime() + BURST_IDLE_REPRIME_MS
+                }
             }
-        } else {
-            chunk
+        } catch (_: InterruptedException) {
+            // Normal shutdown
+        } catch (error: Throwable) {
+            if (!ringClosed) {
+                logger?.log(0, diagnosticName, "Worker ring buffer phát PCM dừng do lỗi", error)
+            }
         }
-        val evenLen = combined.size and -2
-        if (evenLen > 0) {
-            writeBlocking(if (evenLen == combined.size) combined else combined.copyOf(evenLen))
+    }
+
+    private fun writeRangeBlocking(audioTrack: AudioTrack, data: ByteArray, length: Int) {
+        var offset = 0
+        while (!ringClosed && offset < length) {
+            if (paused.get()) {
+                Thread.sleep(25)
+                continue
+            }
+            val written = audioTrack.write(data, offset, length - offset, AudioTrack.WRITE_BLOCKING)
+            if (written <= 0) {
+                if (!ringClosed) {
+                    logger?.log(0, diagnosticName, "AudioTrack.write thất bại code=$written remaining=${length - offset}")
+                }
+                return
+            }
+            offset += written
+            writtenBytes.addAndGet(written.toLong())
         }
-        return if (combined.size % 2 == 1) combined[combined.size - 1] else null
     }
 
     private suspend fun runOriginalDeadlineWorker() {
@@ -490,6 +648,9 @@ class StreamingPcmPlayer(
         private const val MAX_PAUSED_BACKLOG_BYTES = 16L * 1024L * 1024L
         private const val DEADLINE_POLL_MS = 20L
         private const val BURST_IDLE_REPRIME_MS = 250L
-        private const val BURST_PRIMING_MAX_WAIT_MS = 220L
+        private const val BURST_PRIMING_MAX_WAIT_MS = 240L
+        private const val RING_BUFFER_SECONDS = 8
+        private const val RING_WRITE_BLOCK_BYTES = 960
+        private const val RING_AUDIO_TRACK_MIN_BYTES = 19_200
     }
 }

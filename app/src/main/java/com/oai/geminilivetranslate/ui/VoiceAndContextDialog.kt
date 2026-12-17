@@ -13,6 +13,7 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -77,6 +78,7 @@ object VoiceAndContextDialog {
         val languageLabel = TextView(activity).apply {
             text = "Ngôn ngữ giọng:"
             textSize = 15f
+            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         root.addView(languageLabel)
 
@@ -124,7 +126,42 @@ object VoiceAndContextDialog {
         root.addView(voiceScroll)
 
         var proactiveVideoCheckBox: CheckBox? = null
+        val liveModelOptions = listOf(
+            AppPreferences.SCREEN_DESCRIPTION_MODEL_GEMINI_LIVE_1 to "Gemini Live 1",
+            AppPreferences.SCREEN_DESCRIPTION_MODEL_GEMINI_4_LIVE to "Gemini 4 Live",
+            AppPreferences.SCREEN_DESCRIPTION_MODEL_GEMINI_LIVE_DUPLEX_1 to "Gemini Live Duplex 1",
+        )
+        var selectedLiveModel = preferences.loadScreenDescriptionLiveModel()
         if (liveScreenDescription) {
+            val liveModelLabel = TextView(activity).apply {
+                text = "Mô hình mô tả thời gian thực:"
+                textSize = 15f
+                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                setPadding(0, dp(8), 0, dp(4))
+            }
+            root.addView(liveModelLabel)
+
+            val liveModelSpinner = Spinner(activity).apply {
+                minHeight = dp(48)
+                contentDescription = "Chọn mô hình mô tả thời gian thực"
+                adapter = ArrayAdapter(
+                    activity,
+                    android.R.layout.simple_spinner_dropdown_item,
+                    liveModelOptions.map { it.second },
+                )
+                val initialIndex = liveModelOptions.indexOfFirst { it.first == selectedLiveModel }.coerceAtLeast(0)
+                setSelection(initialIndex)
+                onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                    override fun onItemSelected(parent: AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
+                        selectedLiveModel = liveModelOptions.getOrNull(position)?.first
+                            ?: AppPreferences.DEFAULT_SCREEN_DESCRIPTION_LIVE_MODEL
+                    }
+
+                    override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+                }
+            }
+            root.addView(liveModelSpinner)
+
             proactiveVideoCheckBox = CheckBox(activity).apply {
                 text = "Chủ động quan sát (Proactive Video)"
                 minHeight = dp(48)
@@ -136,6 +173,7 @@ object VoiceAndContextDialog {
         val contextLabel = TextView(activity).apply {
             text = if (liveScreenDescription) "Lời nhắc mô tả thời gian thực:" else "Thuật ngữ / ghi chú dịch:"
             textSize = 15f
+            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
             setPadding(0, dp(8), 0, dp(4))
         }
         root.addView(contextLabel)
@@ -368,6 +406,7 @@ object VoiceAndContextDialog {
                     preferences.setScreenDescriptionVoiceName(selectedVoice)
                     preferences.setLiveDescriptionPrompt(textValue)
                     proactiveVideoCheckBox?.let { preferences.setProactiveVideoEnabled(it.isChecked) }
+                    preferences.setScreenDescriptionLiveModel(selectedLiveModel)
                 } else {
                     preferences.setTranslateVoiceLanguage(selectedLanguage)
                     preferences.setTranslateVoiceName(selectedVoice)

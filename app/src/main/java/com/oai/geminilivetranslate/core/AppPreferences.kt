@@ -187,7 +187,19 @@ class AppPreferences(context: Context) {
     }
 
     fun loadProactiveVideoEnabled(): Boolean =
-        prefs.getBoolean(KEY_PROACTIVE_VIDEO_ENABLED, false)
+        prefs.getBoolean(KEY_PROACTIVE_VIDEO_ENABLED, true)
+
+    fun loadScreenDescriptionLiveModel(): String {
+        val raw = prefs.getString(KEY_SCREEN_DESCRIPTION_LIVE_MODEL, DEFAULT_SCREEN_DESCRIPTION_LIVE_MODEL)
+            .orEmpty().trim()
+        return if (raw in SUPPORTED_SCREEN_DESCRIPTION_LIVE_MODEL_IDS) raw else DEFAULT_SCREEN_DESCRIPTION_LIVE_MODEL
+    }
+
+    fun setScreenDescriptionLiveModel(model: String) {
+        val normalized = model.trim()
+        val safe = if (normalized in SUPPORTED_SCREEN_DESCRIPTION_LIVE_MODEL_IDS) normalized else DEFAULT_SCREEN_DESCRIPTION_LIVE_MODEL
+        prefs.edit().putString(KEY_SCREEN_DESCRIPTION_LIVE_MODEL, safe).apply()
+    }
 
     fun setProactiveVideoEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_PROACTIVE_VIDEO_ENABLED, enabled).apply()
@@ -260,6 +272,23 @@ class AppPreferences(context: Context) {
         private const val KEY_SCREEN_DESCRIPTION_VOICE_NAME = "screenDescriptionVoiceName"
         private const val KEY_SCREEN_DESCRIPTION_VOICE_LANGUAGE = "screenDescriptionVoiceLanguage"
         private const val KEY_PROACTIVE_VIDEO_ENABLED = "proactiveVideoEnabled"
+        private const val KEY_SCREEN_DESCRIPTION_LIVE_MODEL = "screenDescriptionLiveModel"
+        const val SCREEN_DESCRIPTION_MODEL_GEMINI_LIVE_1 = "gemini-live-1"
+        const val SCREEN_DESCRIPTION_MODEL_GEMINI_4_LIVE = "gemini-4-live"
+        const val SCREEN_DESCRIPTION_MODEL_GEMINI_LIVE_DUPLEX_1 = "gemini-live-duplex-1"
+        const val DEFAULT_SCREEN_DESCRIPTION_LIVE_MODEL = SCREEN_DESCRIPTION_MODEL_GEMINI_LIVE_1
+        val SUPPORTED_SCREEN_DESCRIPTION_LIVE_MODEL_IDS = setOf(
+            SCREEN_DESCRIPTION_MODEL_GEMINI_LIVE_1,
+            SCREEN_DESCRIPTION_MODEL_GEMINI_4_LIVE,
+            SCREEN_DESCRIPTION_MODEL_GEMINI_LIVE_DUPLEX_1,
+        )
+
+        fun resolveActiveScreenDescriptionLiveModel(selected: String): String =
+            if (selected in SUPPORTED_SCREEN_DESCRIPTION_LIVE_MODEL_IDS) {
+                selected
+            } else {
+                DEFAULT_SCREEN_DESCRIPTION_LIVE_MODEL
+            }
         private const val KEY_AI_STUDIO_WEBVIEW_VISIBLE = "aiStudioWebViewVisible"
         const val PROCESSING_MODE_TRANSLATE = "translate"
         const val PROCESSING_MODE_TRANSCRIBE = "transcribe"

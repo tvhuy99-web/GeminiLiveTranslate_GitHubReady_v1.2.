@@ -115,6 +115,15 @@ class LiveVideoDescriptionService : Service() {
 
         val settings = preferences.load()
         val customPrompt = preferences.loadLiveDescriptionPrompt()
+        val selectedModel = preferences.loadScreenDescriptionLiveModel()
+        val activeModel = AppPreferences.resolveActiveScreenDescriptionLiveModel(selectedModel)
+        if (selectedModel != activeModel) {
+            logger.log(
+                2,
+                TAG,
+                "MODEL_FALLBACK requested=$selectedModel active=$activeModel reason=not-yet-available",
+            )
+        }
             .trim()
             .takeIf(String::isNotBlank)
         val player = StreamingPcmPlayer(
@@ -223,7 +232,7 @@ class LiveVideoDescriptionService : Service() {
                             logger.log(
                                 2,
                                 TAG,
-                                "LIVE_READY model=${GeminiScreenDescriptionLiveClient.MODEL} screen=true micInput=false " +
+                                "LIVE_READY model=$activeModel screen=true micInput=false " +
                                     "audioOutput=true language=$outputLanguage connectionMode=$connectionMode backend=$selectedBackend " +
                                         "promptSource=${if (customPrompt == null) "default" else "custom"} " +
                                     "promptChars=${customPrompt?.length ?: 0}",
@@ -262,12 +271,13 @@ class LiveVideoDescriptionService : Service() {
             systemPrompt = customPrompt,
             voiceName = preferences.loadScreenDescriptionVoiceName().takeIf(String::isNotBlank),
             proactiveVideo = preferences.loadProactiveVideoEnabled(),
+            model = activeModel,
         )
         liveClient = client
         logger.log(
             2,
             TAG,
-            "START model=${GeminiScreenDescriptionLiveClient.MODEL} input=screen-jpeg maxFps=1 micInput=false " +
+            "START model=$activeModel input=screen-jpeg maxFps=1 micInput=false " +
                 "audioOutput=true connectionMode=$connectionMode backend=$selectedBackend " +
                     "promptSource=${if (customPrompt == null) "default" else "custom"} " +
                 "promptChars=${customPrompt?.length ?: 0}",

@@ -39,7 +39,8 @@ internal class GeminiScreenDescriptionLiveClient(
     private val listener: Listener,
     private val systemPrompt: String? = null,
     private val voiceName: String? = null,
-    private val proactiveVideo: Boolean = false,
+    private val proactiveVideo: Boolean = true,
+    private val model: String = MODEL,
     private val maxQueuedWireBytes: Long = DEFAULT_MAX_QUEUED_WIRE_BYTES,
 ) {
     interface Listener {
@@ -113,7 +114,7 @@ internal class GeminiScreenDescriptionLiveClient(
         logger.log(
             2,
             TAG,
-            "Mở Gemini Live visual-only generation=$generation reason=$reason model=$MODEL " +
+            "Mở Gemini Live visual-only generation=$generation reason=$reason model=$model " +
                 "resume=${!resumptionHandle.isNullOrBlank()} output=AUDIO micInput=false",
         )
 
@@ -130,7 +131,7 @@ internal class GeminiScreenDescriptionLiveClient(
                         "WebSocket đã mở generation=$generation; gửi setup visual-only " +
                             "resume=${!resumptionHandle.isNullOrBlank()}",
                     )
-                    if (!webSocket.send(createSetupMessage(outputLanguage, resumptionHandle, systemPrompt, voiceName, proactiveVideo))) {
+                    if (!webSocket.send(createSetupMessage(outputLanguage, resumptionHandle, systemPrompt, voiceName, proactiveVideo, model))) {
                         deliverError(IllegalStateException("Không gửi được cấu hình Gemini Live"))
                     }
                 }
@@ -537,7 +538,8 @@ internal class GeminiScreenDescriptionLiveClient(
             resumptionHandle: String? = null,
             customPrompt: String? = null,
             voiceName: String? = null,
-            proactiveVideo: Boolean = false,
+            proactiveVideo: Boolean = true,
+            model: String = MODEL,
         ): String {
             val sessionResumption = JSONObject().apply {
                 resumptionHandle?.takeIf(String::isNotBlank)?.let { put("handle", it) }
@@ -561,7 +563,7 @@ internal class GeminiScreenDescriptionLiveClient(
                 ?.takeIf(String::isNotBlank)
                 ?: systemInstruction(outputLanguage)
             val setup = JSONObject()
-                .put("model", "models/$MODEL")
+                .put("model", "models/${model.ifBlank { MODEL }}")
                 .put("generationConfig", generationConfig)
                 .put(
                     "systemInstruction",

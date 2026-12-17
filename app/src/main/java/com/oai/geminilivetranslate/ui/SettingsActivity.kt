@@ -697,7 +697,7 @@ class SettingsActivity : AppCompatActivity() {
         val input = EditText(this).apply {
             id = View.generateViewId()
             setText(value)
-            this.hint = hint
+            this.hint = if (hint.isNotBlank()) "$label ($hint)" else label
             isSingleLine = true
             minHeight = dp(48)
             textSize = 16f
@@ -706,7 +706,7 @@ class SettingsActivity : AppCompatActivity() {
         content.addView(TextView(this).apply {
             text = label
             textSize = 14f
-            labelFor = input.id
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             setTextColor(themeColor(android.R.attr.textColorSecondary))
             setPadding(0, dp(4), 0, 0)
         })
@@ -811,7 +811,7 @@ class SettingsActivity : AppCompatActivity() {
         val labelView = TextView(this).apply {
             text = label
             textSize = 14f
-            labelFor = seek.id
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             layoutParams = LinearLayout.LayoutParams(
                 0,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -822,6 +822,7 @@ class SettingsActivity : AppCompatActivity() {
             text = "$current$unit"
             textSize = 14f
             gravity = Gravity.CENTER
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             layoutParams = LinearLayout.LayoutParams(
                 0,
                 LinearLayout.LayoutParams.WRAP_CONTENT,

@@ -117,7 +117,7 @@
             android:id="@+id/fileSpeedLabel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:labelFor="@id/fileSpeedSeekBar"
+            android:importantForAccessibility="no"
             android:text="Tốc độ phát: 1.0×"
             android:textSize="15sp" />
 
@@ -142,7 +142,7 @@
             android:id="@+id/originalVolumeLabel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:labelFor="@id/originalVolumeSeekBar"
+            android:importantForAccessibility="no"
             android:text="Âm lượng âm thanh gốc"
             android:textSize="15sp" />
 
@@ -159,7 +159,7 @@
             android:id="@+id/ttsVolumeLabel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:labelFor="@id/ttsVolumeSeekBar"
+            android:importantForAccessibility="no"
             android:text="Âm lượng giọng đọc phụ đề"
             android:textSize="15sp" />
 

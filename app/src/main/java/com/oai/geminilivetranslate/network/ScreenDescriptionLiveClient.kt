@@ -22,7 +22,8 @@ internal class ScreenDescriptionLiveClient(
     private val listener: Listener,
     private val systemPrompt: String? = null,
     private val voiceName: String? = null,
-    private val proactiveVideo: Boolean = false,
+    private val proactiveVideo: Boolean = true,
+    private val model: String = GeminiScreenDescriptionLiveClient.MODEL,
 ) {
     interface Listener {
         fun onSetupComplete()
@@ -52,6 +53,7 @@ internal class ScreenDescriptionLiveClient(
     private val studioTurnCompletes = AtomicLong(0L)
 
     @Volatile private var apiBackend: GeminiScreenDescriptionLiveClient? = null
+    @Volatile private var duplexApiBackend: GeminiLiveDuplexScreenClient? = null
     @Volatile private var studioBackend: AiStudioWebRealtimeClient? = null
 
     val backendName: String
@@ -62,7 +64,7 @@ internal class ScreenDescriptionLiveClient(
         logger.log(
             2,
             TAG,
-            "ROUTE connectionMode=$connectionMode backend=$backendName model=${GeminiScreenDescriptionLiveClient.MODEL} " +
+            "ROUTE connectionMode=$connectionMode backend=$backendName model=$model " +
                 "micInput=false apiFallback=false",
         )
         if (connectionMode == AiConnectionModeStore.MODE_AI_STUDIO) connectAiStudio() else connectApi()
@@ -75,6 +77,15 @@ internal class ScreenDescriptionLiveClient(
         }
         return if (connectionMode == AiConnectionModeStore.MODE_AI_STUDIO) {
             sendStudioVideoFrame(jpeg, diagnosticFrameId)
+        } else if (duplexApiBackend != null) {
+            when (duplexApiBackend?.sendVideoFrame(jpeg)) {
+                GeminiLiveDuplexScreenClient.SendResult.SENT -> SendResult.SENT
+                GeminiLiveDuplexScreenClient.SendResult.NOT_READY -> SendResult.NOT_READY
+                GeminiLiveDuplexScreenClient.SendResult.BACKPRESSURED -> SendResult.BACKPRESSURED
+                GeminiLiveDuplexScreenClient.SendResult.CLOSED -> SendResult.CLOSED
+                GeminiLiveDuplexScreenClient.SendResult.FAILED -> SendResult.FAILED
+                null -> SendResult.NOT_READY
+            }
         } else {
             when (apiBackend?.sendVideoFrame(jpeg)) {
                 GeminiScreenDescriptionLiveClient.SendResult.SENT -> SendResult.SENT
@@ -92,6 +103,8 @@ internal class ScreenDescriptionLiveClient(
         studioSetupComplete.set(false)
         apiBackend?.close(graceful)
         apiBackend = null
+        duplexApiBackend?.close(graceful)
+        duplexApiBackend = null
         studioBackend?.close(graceful)
         studioBackend = null
         if (connectionMode == AiConnectionModeStore.MODE_AI_STUDIO) {
@@ -111,6 +124,27 @@ internal class ScreenDescriptionLiveClient(
             listener.onError(IllegalStateException("GEMINI_API_KEY_REQUIRED"))
             return
         }
+        if (model == GeminiLiveDuplexScreenClient.MODEL) {
+            val duplex = GeminiLiveDuplexScreenClient(
+                apiKey = key,
+                outputLanguage = outputLanguageDisplay,
+                logger = logger,
+                listener = object : GeminiLiveDuplexScreenClient.Listener {
+                    override fun onSetupComplete() = listener.onSetupComplete()
+                    override fun onAudio(pcm24kMono: ByteArray) = listener.onAudio(pcm24kMono)
+                    override fun onTranscript(text: String) = listener.onTranscript(text)
+                    override fun onTurnComplete() = listener.onTurnComplete()
+                    override fun onInterrupted() = listener.onInterrupted()
+                    override fun onError(error: Throwable) = listener.onError(error)
+                    override fun onClosed(reason: String) = listener.onClosed(reason)
+                },
+                systemPrompt = systemPrompt,
+                voiceName = voiceName,
+            )
+            duplexApiBackend = duplex
+            duplex.connect()
+            return
+        }
         val backend = GeminiScreenDescriptionLiveClient(
             apiKey = key,
             outputLanguage = outputLanguageDisplay,
@@ -127,6 +161,7 @@ internal class ScreenDescriptionLiveClient(
             systemPrompt = systemPrompt,
             voiceName = voiceName,
             proactiveVideo = proactiveVideo,
+            model = model,
         )
         apiBackend = backend
         backend.connect()
@@ -150,7 +185,7 @@ internal class ScreenDescriptionLiveClient(
                     logger.log(
                         2,
                         TAG,
-                        "AI_STUDIO_SETUP_COMPLETE model=${GeminiScreenDescriptionLiveClient.MODEL} " +
+                        "AI_STUDIO_SETUP_COMPLETE model=$model " +
                             "promptChars=${resolvedPrompt.length} micInput=false frameFlow=continuous-latest",
                     )
                     listener.onSetupComplete()
@@ -177,7 +212,7 @@ internal class ScreenDescriptionLiveClient(
             },
             maxQueuedWireBytes = DEFAULT_MAX_QUEUED_WIRE_BYTES,
             screenDescription = true,
-            screenDescriptionModel = GeminiScreenDescriptionLiveClient.MODEL,
+            screenDescriptionModel = model,
             screenDescriptionPrompt = resolvedPrompt,
             voiceName = voiceName,
             proactiveVideo = proactiveVideo,

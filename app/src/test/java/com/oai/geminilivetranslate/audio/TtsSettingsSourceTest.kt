@@ -23,8 +23,13 @@ class TtsSettingsSourceTest {
         assertTrue(activity.contains("Giọng đọc"))
         assertTrue(activity.contains("Nghe thử"))
         assertTrue(activity.contains("voicesForLanguage"))
-        assertTrue(settings.contains("rowButton(\"Chọn bộ đọc\")"))
-        assertTrue(settings.contains("TtsSettingsActivity::class.java"))
+        val playback = source("ui/SubtitlePlaybackActivity.kt")
+        val layout = resource("res/layout/activity_subtitle_playback.xml")
+        assertFalse(settings.contains("Chọn bộ đọc"))
+        assertTrue(layout.contains("Chọn bộ đọc"))
+        assertTrue(layout.indexOf("@+id/readerButton") in 0 until layout.indexOf("@+id/videoView"))
+        assertTrue(playback.contains("readerButton.setOnClickListener"))
+        assertTrue(playback.contains("TtsSettingsActivity::class.java"))
         assertTrue(manifest.contains(".ui.TtsSettingsActivity"))
     }
 

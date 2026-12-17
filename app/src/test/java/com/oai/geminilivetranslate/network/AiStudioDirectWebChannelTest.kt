@@ -132,6 +132,7 @@ class AiStudioDirectWebChannelTest {
         val realHsBody = "51\n[[0,[\"c\",\"JdYLnYr4aQswpvlex86fdg\",\"\",8,15,30000]]]\n"
         assertEquals("JdYLnYr4aQswpvlex86fdg", AiStudioBidiJspbCodec.parseHandshakeSid(realHsBody))
         assertTrue(AiStudioBidiJspbCodec.isValidForwardAck("[1, 42, 0]"))
+        assertTrue(AiStudioBidiJspbCodec.isValidForwardAck("8\n[0,0,7]\n"))
         assertFalse(AiStudioBidiJspbCodec.isValidForwardAck("[1, 2]"))
         assertFalse(AiStudioBidiJspbCodec.isValidForwardAck("{\"error\":true}"))
     }

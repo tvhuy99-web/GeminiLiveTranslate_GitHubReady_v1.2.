@@ -402,15 +402,31 @@ internal object AiStudioBidiJspbCodec {
      * Validates WebChannel forward POST ACK: a 3-integer JSON array (e.g. `[1, 2, 0]`).
      */
     fun isValidForwardAck(rawBody: String): Boolean {
-        val trimmed = rawBody.trim()
-        if (trimmed.isEmpty()) return false
-        val arr = runCatching { JSONArray(normalizeSparseJson(trimmed)) }.getOrNull() ?: return false
-        if (arr.length() != 3) return false
-        for (i in 0 until 3) {
-            val v = arr.opt(i)
-            if (v !is Number) return false
+        if (rawBody.isBlank()) return false
+        // Forward POST ACKs can be either raw `[1, 2, 0]` or length-prefixed `8\n[0,0,7]\n`.
+        val parsed = parseLengthPrefixedFrames(rawBody)
+        val candidates = if (parsed.frames.isNotEmpty()) {
+            parsed.frames
+        } else {
+            val trimmed = rawBody.trim()
+            val nl = trimmed.indexOf('\n')
+            if (nl > 0 && trimmed.substring(0, nl).trim().toIntOrNull() != null) {
+                listOf(trimmed.substring(nl + 1).trim())
+            } else {
+                listOf(trimmed)
+            }
         }
-        return true
+        for (candidate in candidates) {
+            val arr = runCatching { JSONArray(normalizeSparseJson(candidate)) }.getOrNull() ?: continue
+            if (arr.length() == 3 &&
+                arr.opt(0) is Number &&
+                arr.opt(1) is Number &&
+                arr.opt(2) is Number
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     /**

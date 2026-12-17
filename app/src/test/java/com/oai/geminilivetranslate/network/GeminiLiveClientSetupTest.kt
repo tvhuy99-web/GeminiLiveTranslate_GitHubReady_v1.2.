@@ -44,7 +44,7 @@ class GeminiLiveClientSetupTest {
     fun transcriptionSetupUsesTextAndInputTranscription() {
         val setup = JSONObject(
             GeminiLiveClient.createSetupMessage(
-                model = "gemini-3.5-transcribe-live",
+                model = "gemini-transcribe-live-1",
                 targetLanguage = "vi",
                 echoTargetLanguage = false,
                 operationMode = GeminiLiveClient.OperationMode.TRANSCRIBE,
@@ -52,7 +52,7 @@ class GeminiLiveClientSetupTest {
         ).getJSONObject("setup")
         val generationConfig = setup.getJSONObject("generationConfig")
 
-        assertEquals("models/gemini-3.5-transcribe-live", setup.getString("model"))
+        assertEquals("models/gemini-transcribe-live-1", setup.getString("model"))
         assertEquals("TEXT", generationConfig.getJSONArray("responseModalities").getString(0))
         assertTrue(setup.has("inputAudioTranscription"))
         assertEquals(0, setup.getJSONObject("inputAudioTranscription").getJSONArray("languageCodes").length())

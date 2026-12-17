@@ -53,6 +53,7 @@ internal class AiStudioWebRealtimeClient(
     private val voiceName: String? = null,
     private val translateSystemInstruction: String? = null,
     private val proactiveVideo: Boolean = false,
+    private val screenMicEnabled: Boolean = false,
 ) {
     private val appContext = GeminiTranslateApp.requireAppContext()
     private val main = Handler(Looper.getMainLooper())
@@ -90,6 +91,8 @@ internal class AiStudioWebRealtimeClient(
     @Volatile private var lastOutputState = ""
     @Volatile private var lastLanguageGuardState = ""
     @Volatile private var lastScreenVideoState = ""
+    private var firstScreenFrameAt = 0L
+    private var screenSilenceChecked = false
     @Volatile private var lastScreenFramesDrawn = 0L
     @Volatile private var languageGuardConfigured = false
     @Volatile private var lastCarrierRequests = 0L
@@ -473,7 +476,9 @@ internal class AiStudioWebRealtimeClient(
                     !resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
                 val granted = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
                     PackageManager.PERMISSION_GRANTED
-                val allowRealMic = !screenDescription
+                val allowRealMic = !screenDescription || (screenMicEnabled && !closed.get() &&
+                    req.origin.scheme == "https" && req.origin.host == "aistudio.google.com" &&
+                    req.origin.port in listOf(-1, 443) && hostOf(view.url.orEmpty()) == "aistudio.google.com")
                 if (audioOnly && granted && allowRealMic) {
                     req.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
                     logger.log(2, "AiStudioAuthMedia", "WEB_PERMISSION audio=true video=false androidMic=true realMicAllowed=true result=granted")
@@ -628,6 +633,7 @@ internal class AiStudioWebRealtimeClient(
 
     private fun shiftLiveControlClocks(deferredMs: Long) {
         if (deferredMs <= 0L) return
+        if (firstScreenFrameAt > 0L) firstScreenFrameAt += deferredMs
         connectingStartedAt += deferredMs
         lastBootstrapProgressAt += deferredMs
         if (lastProgressAt > 0L) lastProgressAt += deferredMs
@@ -722,6 +728,27 @@ internal class AiStudioWebRealtimeClient(
                     return
                 }
             }
+            if (screenDescription && setupDelivered.get() && !suppressTimeouts && !screenSilenceChecked &&
+                firstScreenFrameAt > 0L && now - firstScreenFrameAt >= 45_000L
+            ) {
+                screenSilenceChecked = true
+                if (audioChunks.get() == 0L && textDispatchEvents.get() == 0L && turnCompleteEvents.get() == 0L) {
+                    val screen = runCatching { JSONObject(lastScreenVideoState) }.getOrNull()
+                    val confirmed = screen?.optLong("confirmedPrompts", 0L) ?: 0L
+                    val failed = screen?.optLong("unconfirmedAttempts", 0L) ?: 0L
+                    val skips = screen?.optLong("composerSkips", 0L) ?: 0L
+                    val images = screen?.optLong("acceptedImages", 0L) ?: 0L
+                    val rtc = screen?.optLong("rtcFramesSent", 0L) ?: 0L
+                    logger.log(1, "AiStudioScreenVideo", "NO_INITIAL_OUTPUT drawn=$lastScreenFramesDrawn imagesHttp=$images rtc=$rtc confirmed=$confirmed failed=$failed skips=$skips proactive=$proactiveVideo")
+                    // Proactive and Duplex sessions can legitimately stay quiet.
+                    if (!proactiveVideo && screenDescriptionModel != GeminiLiveDuplexScreenClient.MODEL &&
+                        confirmed == 0L && (failed >= 1L || skips >= 5L)
+                    ) {
+                        fail(IllegalStateException("AI Studio chưa phản hồi sau 45 giây. Không xác nhận được việc gửi yêu cầu mô tả. Hãy kiểm tra ô trò chuyện và mở lại phiên Live."))
+                        return
+                    }
+                }
+            }
             if (!screenDescription && !suppressTimeouts && setupDelivered.get() && lastProgressAt > 0L && now - lastProgressAt > LIVE_STALE_TIMEOUT_MS) {
                 fail(IllegalStateException("AI_STUDIO_LIVE_CARRIER_STALE"))
                 return
@@ -800,7 +827,7 @@ internal class AiStudioWebRealtimeClient(
             "(window.__AIS_R183_LANGUAGE__?window.__AIS_R183_LANGUAGE__.configure($language):({ok:false,error:'r183-language-not-installed'}))"
         }
         val screenCall = if (screenDescription) {
-            "(window.__AIS_R19_SCREEN_VIDEO__?window.__AIS_R19_SCREEN_VIDEO__.configure(true,false):({ok:false,error:'r19-not-installed'}))"
+            "(window.__AIS_R19_SCREEN_VIDEO__?window.__AIS_R19_SCREEN_VIDEO__.configure(true,$screenMicEnabled):({ok:false,error:'r19-not-installed'}))"
         } else {
             "null"
         }
@@ -812,12 +839,12 @@ internal class AiStudioWebRealtimeClient(
             "null"
         }
         val proactiveSyncCall = if (screenDescription) {
-            "(window.__AIS_R19_SCREEN_VIDEO__&&typeof window.__AIS_R19_SCREEN_VIDEO__.setProactiveVideo==='function'?window.__AIS_R19_SCREEN_VIDEO__.setProactiveVideo($proactiveJs):null)"
+            "(window.__AIS_R19_SCREEN_VIDEO__&&typeof window.__AIS_R19_SCREEN_VIDEO__.setProactiveVideo==='function'?window.__AIS_R19_SCREEN_VIDEO__.setProactiveVideo($proactiveJs,$requestedModel,$requestedPrompt):null)"
         } else {
             "null"
         }
         current.evaluateJavascript(
-            "JSON.stringify({bootstrap:(window.__AIS_R17_PRODUCTION__?window.__AIS_R17_PRODUCTION__.configure($language,$transcribeJs,false,$requestedModel,$screenJs,$requestedPrompt,$requestedVoice,$proactiveJs):({ok:false,error:'r17-not-installed'})),language:$languageCall,screen:$screenCall,proactiveSync:$proactiveSyncCall,directScreen:$directScreenCall})",
+            "JSON.stringify({screen:$screenCall,proactiveSync:$proactiveSyncCall,directScreen:$directScreenCall,bootstrap:(window.__AIS_R17_PRODUCTION__?window.__AIS_R17_PRODUCTION__.configure($language,$transcribeJs,false,$requestedModel,$screenJs,$requestedPrompt,$requestedVoice,$proactiveJs):({ok:false,error:'r17-not-installed'})),language:$languageCall})",
         ) { raw ->
             val decoded = decodeEvalValue(raw)
             val root = runCatching { JSONObject(decoded) }.getOrNull()
@@ -877,6 +904,7 @@ internal class AiStudioWebRealtimeClient(
                 lastScreenVideoState = screen.toString()
                 val drawn = screen.optLong("framesDrawn", 0L)
                 if (drawn > lastScreenFramesDrawn) {
+                    if (firstScreenFrameAt == 0L) firstScreenFrameAt = SystemClock.elapsedRealtime()
                     lastScreenFramesDrawn = drawn
                     if (drawn == 1L || drawn % 20L == 0L) {
                         logger.log(3, "AiStudioScreenVideo", "STATE framesDrawn=$drawn gumVideoRequests=${screen.optLong("gumVideoRequests", 0L)} displayRequests=${screen.optLong("displayRequests", 0L)} cameraClicks=${screen.optInt("cameraClicks", 0)}")
@@ -1135,6 +1163,22 @@ internal class AiStudioWebRealtimeClient(
                 kind.startsWith("R17_") -> logger.log(3, "AiStudioBootstrap", "JS_$kind ${safe(text, 2800)}")
                 kind.startsWith("R183_") -> logger.log(if (kind.contains("ERROR")) 1 else 2, "AiStudioLanguage", "JS_$kind ${safe(text, 2800)}")
                 kind.startsWith("R19_FORENSIC_") -> logger.log(1, "AiStudioScreenVideo", "JS_$kind ${safe(text, 800)}")
+                kind == "R19_LIVE_HTTP_ERROR" && screenDescription -> {
+                    val status = parsed?.optJSONObject("payload")?.optInt("status") ?: 0
+                    logger.log(1, "AiStudioScreenVideo", "LIVE_HTTP_ERROR status=$status")
+                    if (status in listOf(400, 401, 403, 429)) {
+                        val hint = when (status) {
+                            401, 403 -> "Hãy kiểm tra đăng nhập và quyền truy cập mô hình."
+                            429 -> "Hãy chờ rồi thử lại."
+                            else -> "Hãy mở phiên Live mới và kiểm tra mô hình đã chọn."
+                        }
+                        main.post {
+                            if (!closed.get() && !terminalDelivered.get()) {
+                                fail(IllegalStateException("Google AI Studio từ chối yêu cầu Live (HTTP $status). $hint"))
+                            }
+                        }
+                    }
+                }
                 kind == "R19_PAGE_ERROR_UI" -> {
                     logger.log(1, "AiStudioScreenVideo", "JS_$kind ${safe(text, 1200)}")
                     val payload = parsed?.optJSONObject("payload")

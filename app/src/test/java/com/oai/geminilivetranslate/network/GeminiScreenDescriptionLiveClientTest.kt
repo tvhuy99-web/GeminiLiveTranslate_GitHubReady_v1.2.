@@ -11,6 +11,40 @@ import java.util.Base64
 
 class GeminiScreenDescriptionLiveClientTest {
     @Test
+    fun promptsFollowSceneChangesNotStaticRefreshes() {
+        val dark = IntArray(256)
+        val subtitles = IntArray(256) { if (it < 32) 0xffffff else 0 }
+        val cut = IntArray(256) { 0xaaaaaa }
+        assertTrue(GeminiScreenDescriptionLiveClient.sceneChanged(null, dark))
+        assertFalse(GeminiScreenDescriptionLiveClient.sceneChanged(dark, dark))
+        assertFalse(GeminiScreenDescriptionLiveClient.sceneChanged(dark, subtitles))
+        assertTrue(GeminiScreenDescriptionLiveClient.sceneChanged(subtitles, cut))
+    }
+
+    @Test
+    fun live4UsesExplicitStatusWhileLive1WaitsForFullTurn() {
+        val busy = JSONObject().put("turnComplete", true).put("interactionStatus", "IN_PROGRESS")
+        val idle = JSONObject().put("interaction_status", "IDLE")
+        assertFalse(GeminiScreenDescriptionLiveClient.isTurnFinished("gemini-4-live", busy))
+        assertTrue(GeminiScreenDescriptionLiveClient.isTurnFinished("gemini-4-live", idle))
+        assertTrue(GeminiScreenDescriptionLiveClient.isTurnFinished("gemini-live-1", busy))
+        assertFalse(GeminiScreenDescriptionLiveClient.isTurnFinished("gemini-live-1", idle))
+        assertFalse(GeminiScreenDescriptionLiveClient.isTurnFinished("gemini-live-1", JSONObject().put("generationComplete", true)))
+        assertTrue(GeminiScreenDescriptionLiveClient.isTurnFinished("gemini-4-live", JSONObject().put("turnComplete", true)))
+    }
+
+    @Test
+    fun defaultPromptMatchesTheActualMicrophone() {
+        val muted = GeminiScreenDescriptionLiveClient.systemInstruction("vi")
+        val listening = GeminiScreenDescriptionLiveClient.systemInstruction("vi", micEnabled = true)
+        assertTrue(muted.contains("chỉ nhận thông tin hình ảnh"))
+        assertFalse(listening.contains("chỉ nhận thông tin hình ảnh"))
+        assertTrue(listening.contains("yêu cầu từ micro"))
+        assertFalse(muted.contains("heartbeat"))
+        assertFalse(listening.contains("heartbeat"))
+    }
+
+    @Test
     fun setupKeepsAudioOutputWithoutAudioInputConfiguration() {
         val setup = JSONObject(
             GeminiScreenDescriptionLiveClient.createSetupMessage("Tiếng Việt (vi)"),

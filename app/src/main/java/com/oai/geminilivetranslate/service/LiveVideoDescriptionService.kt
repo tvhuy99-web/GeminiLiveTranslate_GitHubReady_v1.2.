@@ -272,7 +272,8 @@ class LiveVideoDescriptionService : Service() {
                                     "dispatchesBeforeStart=${frameDispatchSeq.get()}",
                             )
                             publish("Đang mô tả thời gian thực", running = true)
-                            if (activeMicEnabled) startMicCapture()
+                            // Studio owns its audio track. Do not open a second AudioRecord.
+                            if (activeMicEnabled && connectionMode != AiConnectionModeStore.MODE_AI_STUDIO) startMicCapture()
                             logger.log(
                                 2,
                                 TAG,

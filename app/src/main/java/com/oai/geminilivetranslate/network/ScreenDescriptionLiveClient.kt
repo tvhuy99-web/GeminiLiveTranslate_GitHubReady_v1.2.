@@ -150,6 +150,11 @@ internal class ScreenDescriptionLiveClient(
         }
     }
 
+    private val resolvedPrompt: String by lazy {
+        systemPrompt?.trim()?.takeIf(String::isNotBlank)
+            ?: GeminiScreenDescriptionLiveClient.systemInstruction(outputLanguageDisplay, micEnabled)
+    }
+
     private fun connectApi() {
         val key = apiKey?.takeIf(String::isNotBlank)
         if (key == null) {
@@ -170,7 +175,7 @@ internal class ScreenDescriptionLiveClient(
                     override fun onError(error: Throwable) = listener.onError(error)
                     override fun onClosed(reason: String) = listener.onClosed(reason)
                 },
-                systemPrompt = systemPrompt,
+                systemPrompt = resolvedPrompt,
                 voiceName = voiceName,
                 voiceLanguage = voiceLanguage,
             )
@@ -191,7 +196,7 @@ internal class ScreenDescriptionLiveClient(
                 override fun onError(error: Throwable) = listener.onError(error)
                 override fun onClosed(reason: String) = listener.onClosed(reason)
             },
-            systemPrompt = systemPrompt,
+            systemPrompt = resolvedPrompt,
             voiceName = voiceName,
             proactiveVideo = proactiveVideo,
             model = model,
@@ -201,10 +206,6 @@ internal class ScreenDescriptionLiveClient(
     }
 
     private fun connectAiStudio() {
-        val resolvedPrompt = systemPrompt
-            ?.trim()
-            ?.takeIf(String::isNotBlank)
-            ?: GeminiScreenDescriptionLiveClient.systemInstruction(outputLanguageDisplay)
         val backend = AiStudioWebRealtimeClient(
             targetLanguage = outputLanguageCode,
             operationMode = GeminiLiveClient.OperationMode.TRANSLATE,
@@ -219,7 +220,7 @@ internal class ScreenDescriptionLiveClient(
                         2,
                         TAG,
                         "AI_STUDIO_SETUP_COMPLETE model=$model " +
-                            "promptChars=${resolvedPrompt.length} micInput=false frameFlow=continuous-latest",
+                            "promptChars=${resolvedPrompt.length} micInput=$micEnabled frameFlow=continuous-latest",
                     )
                     listener.onSetupComplete()
                 }
@@ -247,6 +248,7 @@ internal class ScreenDescriptionLiveClient(
             screenDescription = true,
             screenDescriptionModel = model,
             screenDescriptionPrompt = resolvedPrompt,
+            screenMicEnabled = micEnabled,
             voiceName = voiceName,
             proactiveVideo = proactiveVideo,
         )

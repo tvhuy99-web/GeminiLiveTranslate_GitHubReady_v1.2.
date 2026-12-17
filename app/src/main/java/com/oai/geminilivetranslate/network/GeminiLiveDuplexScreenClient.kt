@@ -450,7 +450,11 @@ internal class GeminiLiveDuplexScreenClient(
         val nextDeadline = deadline + blocks * KEEPALIVE_INTERVAL_MS
         nextKeepaliveDeadlineMs.set(if (nextDeadline <= now) now + KEEPALIVE_INTERVAL_MS else nextDeadline)
         if (now - lastAudioSentAtMs.get() < REAL_AUDIO_GRACE_MS) return
-        val ok = ws.send(SILENCE_KEEPALIVE_JSONS[blocks - 1])
+        val ok = runCatching { ws.send(SILENCE_KEEPALIVE_JSONS[blocks - 1]) }.getOrDefault(false)
+        if (!ok && ws === activeWebSocket.get() && setupComplete.get() && !explicitlyClosed.get() && !reconnectRequested.get()) {
+            deliverError(IllegalStateException("Không gửi được âm thanh duy trì phiên Duplex."))
+            return
+        }
         if (ok) {
             val count = keepaliveChunks.incrementAndGet()
             if (count == 1L || count % 300L == 0L) {
@@ -459,6 +463,7 @@ internal class GeminiLiveDuplexScreenClient(
         }
     }
 
+    @Synchronized
     private fun flushLatestFrameIfDue(): SendResult {
         if (explicitlyClosed.get()) return SendResult.CLOSED
         if (!setupComplete.get()) return SendResult.NOT_READY

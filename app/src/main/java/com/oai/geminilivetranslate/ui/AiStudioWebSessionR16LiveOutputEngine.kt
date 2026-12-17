@@ -201,7 +201,6 @@ object AiStudioWebSessionR16LiveOutputEngine {
           if(isInteraction){
             handledInteraction=true;
             state.jspbServerMessages++;
-            try{const d=window.__AIS_LIVE_DIRECT_ENGINE__;if(d&&typeof d.markInteractionMode==='function')d.markInteractionMode();}catch(_){}
             if(state.setupCompleteEvents===0){
               state.setupCompleteEvents++;
               bridgeSignal('setupComplete','true');
@@ -254,7 +253,8 @@ object AiStudioWebSessionR16LiveOutputEngine {
           const part=parts[i];if(!part||typeof part!=='object'||Array.isArray(part))continue;
           if(!outputText&&typeof part.text==='string'&&part.text)bridgeText('modelText',part.text);
         }
-        if(sc.turnComplete===true||sc.turn_complete===true){state.turnCompleteEvents++;bridgeSignal('turnComplete','true');notifyDirectTurnComplete();}
+        const status=String(sc.interactionStatus||sc.interaction_status||'').toUpperCase();
+        if(status==='IDLE'||(status!=='IN_PROGRESS'&&(sc.turnComplete===true||sc.turn_complete===true))){state.turnCompleteEvents++;bridgeSignal('turnComplete','true');notifyDirectTurnComplete();}
         if(sc.waitingForInput===true||sc.waiting_for_input===true){state.waitingForInputEvents++;bridgeSignal('waitingForInput','true');}
       }
       const resume=obj.sessionResumptionUpdate||obj.session_resumption_update;
@@ -302,6 +302,10 @@ object AiStudioWebSessionR16LiveOutputEngine {
       const parsed=JSON.parse(payload);state.parsedChunks++;state.lastChunkAt=Date.now();
       const sig=shape(parsed,0).slice(0,3500);
       if(sig!==state.lastShape){state.lastShape=sig;diag('MESSAGE_SHAPE',{ordinal:state.parsedChunks,chars:payload.length,shape:sig});}
+      if(isInteraction&&state.setupCompleteEvents===0){
+        const direct=window.__AIS_LIVE_DIRECT_ENGINE__;
+        if(direct&&direct.markInteractionMode)direct.markInteractionMode();
+      }
       const handledInteraction=scanJspbEnvelope(parsed,!!isInteraction);
       if(!handledInteraction)scan(parsed,[],0);
     }catch(e){state.parseErrors++;if(state.parseErrors<=3||state.parseErrors%50===0)diag('CHUNK_PARSE_ERROR',{chars:String(payload||'').length,count:state.parseErrors,name:String(e&&e.name||'Error')});}
@@ -309,7 +313,7 @@ object AiStudioWebSessionR16LiveOutputEngine {
   function consume(meta,text,finalState){
     let full=String(text||'');
     if(full.length<meta.readChars){meta.readChars=0;meta.buffer='';}
-    if(full.length===meta.readChars)return;
+    if(full.length===meta.readChars&&!(finalState&&meta.buffer.length))return;
     meta.buffer+=full.slice(meta.readChars);meta.readChars=full.length;
     if(meta.buffer.length>MAX_BUFFER_CHARS){
       state.parseErrors++;diag('BUFFER_TRIM',{chars:meta.buffer.length});meta.buffer=meta.buffer.slice(-MAX_BUFFER_CHARS);
@@ -320,7 +324,10 @@ object AiStudioWebSessionR16LiveOutputEngine {
       const m=/^(\d+)\n/.exec(meta.buffer);
       if(m){
         const len=Number(m[1]);if(!Number.isFinite(len)||len<0||len>MAX_BUFFER_CHARS){state.parseErrors++;meta.buffer=meta.buffer.slice(m[0].length);continue;}
-        const start=m[0].length;if(meta.buffer.length-start<len)break;
+        const start=m[0].length;if(meta.buffer.length-start<len){
+          if(finalState){state.parseErrors++;diag('BC_TRUNCATED',{expected:len,received:meta.buffer.length-start});meta.buffer='';}
+          break;
+        }
         const payload=meta.buffer.slice(start,start+len);meta.buffer=meta.buffer.slice(start+len);
         state.browserChunks++;processPayload(payload,isInteractionBidi(meta.raw));
         if(state.browserChunks===1||state.browserChunks%50===0)diag('BC_CHUNK',{ordinal:state.browserChunks,chars:len,remainingChars:meta.buffer.length});
@@ -376,22 +383,20 @@ object AiStudioWebSessionR16LiveOutputEngine {
           const meta={raw:rawUrl,readChars:0,buffer:''};
           promise.then(function(res){
             try{
-              if(!res||typeof res.clone!=='function')return;
+              if(!res||res.status>=400||typeof res.clone!=='function')return;
               const cloned=res.clone();
               if(cloned.body&&typeof cloned.body.getReader==='function'){
                 const reader=cloned.body.getReader();
                 const decoder=typeof TextDecoder==='function'?new TextDecoder('utf-8'):null;
-                let acc='';
                 function pump(){
                   reader.read().then(function(step){
                     try{
-                      if(step&&step.value){
-                        acc+=decoder?decoder.decode(step.value,{stream:!step.done}):String.fromCharCode.apply(null,Array.from(step.value));
-                        consume(meta,acc,!!step.done);
-                      }else if(step&&step.done){
-                        if(decoder)acc+=decoder.decode();
-                        consume(meta,acc,true);
-                      }
+                      // Fetch supplies deltas. Keep only the unfinished WebChannel frame.
+                      const done=!!step.done;
+                      const chunk=decoder?decoder.decode(step.value,{stream:!done}):
+                        (step.value?String.fromCharCode.apply(null,Array.from(step.value)):'');
+                      meta.readChars=0;
+                      consume(meta,chunk,done);
                       if(step&&!step.done)pump();
                     }catch(_){}
                   }).catch(function(){});

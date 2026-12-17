@@ -177,7 +177,7 @@ object AiStudioWebSessionR19ScreenVideoBridge {
     const sig=kind+'|'+clean.toLowerCase();const now=Date.now();const previous=Number(pageErrorSignatures.get(sig)||0);
     if(previous&&now-previous<10000)return;
     pageErrorSignatures.set(sig,now);state.pageErrorCount++;state.lastPageError=clean;state.lastPageErrorAt=now;
-    if(state.startObservedAt>0)state.cameraBlockedByPageError=true;
+    if(state.startObservedAt>0&&/camera|máy ảnh/i.test(clean)&&/permission|denied|blocked|quyền|chặn/i.test(clean))state.cameraBlockedByPageError=true;
     diag(kind,Object.assign({count:state.pageErrorCount,text:clean,cameraBlocked:state.cameraBlockedByPageError},extra||{}));
   }
 
@@ -204,7 +204,14 @@ object AiStudioWebSessionR19ScreenVideoBridge {
       return safe((u.host===location.host?'':u.host)+u.pathname,300);
     }catch(_){return safe(String(url||'').split('?')[0],300);}
   }
+  function isLiveChannel(url){
+    try{
+      const u=new URL(String(url),location.href);
+      return /webchannel/i.test(u.host)&&/^\/v1\/(?:createInteractionBidiStream|bidiGenerateContent)\/?$/i.test(u.pathname);
+    }catch(_){return false;}
+  }
   function networkRelevant(url){
+    if(isLiveChannel(url))return true;
     const p=safeNetworkPath(url).toLowerCase();
     return p.indexOf('bidigeneratecontent')>=0||p.indexOf('/live')>=0||p.indexOf('streamgenerate')>=0||p.indexOf('generativelanguage')>=0;
   }
@@ -221,6 +228,7 @@ object AiStudioWebSessionR19ScreenVideoBridge {
     return null;
   }
   function responseErrorSummary(xhr){
+    if(isLiveChannel(xhr.__aisR19Url))return '';
     try{
       if(!xhr||Number(xhr.readyState||0)<4)return '';
       let text='';try{text=String(xhr.responseText||'');}catch(_){return '';}
@@ -252,9 +260,15 @@ object AiStudioWebSessionR19ScreenVideoBridge {
   }
   function recordNetwork(kind,url,status,error,extra){
     if(!state.enabled||!networkRelevant(url))return;
+    if(isLiveChannel(url)&&extra)extra.responseError='';
     const path=safeNetworkPath(url),code=Number(status||0),err=safe(error||'',220),readyState=Number(extra&&extra.readyState||0),responseError=safe(extra&&extra.responseError||'',520);
+    if([400,401,403,429].includes(code)&&isLiveChannel(url)&&!state.liveHttpError){
+      state.liveHttpError=code;
+      diag('LIVE_HTTP_ERROR',{status:code,method:extra&&extra.method});
+    }
     state.networkEvents++;if(code>=200&&code<400)state.positiveNetworkEvents++;
     state.lastNetworkStatus=code;state.lastNetworkReadyState=readyState;state.lastNetworkPath=path;state.lastNetworkError=err;state.lastNetworkResponseError=responseError;state.lastNetworkAt=Date.now();
+    if(isLiveChannel(url)&&code<400&&state.networkEvents>3&&state.networkEvents%100!==0)return;
     if(code>=200&&code<400)markPostStartProgress('network-http-'+code,{path:path,readyState:readyState});
     diag(kind,Object.assign({count:state.networkEvents,positiveCount:state.positiveNetworkEvents,path:path,status:code,readyState:readyState,error:err,responseError:responseError},extra||{}));
   }
@@ -262,17 +276,18 @@ object AiStudioWebSessionR19ScreenVideoBridge {
   function installTransportDiagnostics(){
     try{
       const X=window.XMLHttpRequest;
-      if(X&&X.prototype&&typeof X.prototype.open==='function'&&!X.prototype.open.__aisR19Network){
+      if(X&&X.prototype&&typeof X.prototype.open==='function'&&!X.prototype.__aisR19Network){
         const p=X.prototype,nativeOpen=p.open,nativeSend=p.send;
         const wrappedOpen=function(method,url){try{this.__aisR19Method=String(method||'GET');this.__aisR19Url=String(url||'');}catch(_){}return nativeOpen.apply(this,arguments);};
-        wrappedOpen.__aisR19Network=true;p.open=wrappedOpen;
+        wrappedOpen.__aisR19Network=true;p.open=wrappedOpen;p.__aisR19Network=true;
         p.send=function(){
           try{
-            if(networkRelevant(this.__aisR19Url)&&!this.__aisR19Observed){
+            this.__aisUpload=observeUpload(this.__aisR19Url,this.__aisR19Method,arguments[0]);
+          if(networkRelevant(this.__aisR19Url)&&!this.__aisR19Observed){
               this.__aisR19Observed=true;
               const xhr=this;let lastReadyState=-1;
               xhr.addEventListener('readystatechange',function(){
-                const rs=Number(xhr.readyState||0);if(rs<2||rs===lastReadyState)return;lastReadyState=rs;
+                const rs=Number(xhr.readyState||0);if(rs===1)lastReadyState=-1;if(rs===2||rs===4){observeStatus(xhr.__aisUpload,xhr.status);xhr.__aisUpload=null;}if(rs<2||rs===lastReadyState)return;lastReadyState=rs;
                 const responseError=rs===4?responseErrorSummary(xhr):'';
                 recordNetwork('NETWORK_XHR_STATE',xhr.__aisR19Url,xhr.status,'',{method:safe(xhr.__aisR19Method,16),readyState:rs,responseError:responseError});
               });
@@ -288,19 +303,20 @@ object AiStudioWebSessionR19ScreenVideoBridge {
     }catch(e){diag('NETWORK_HOOK_ERROR',{target:'xhr',name:String(e&&e.name||'Error'),message:safe(e&&e.message||'',240)});}
     try{
       const nativeFetch=window.fetch;
-      if(typeof nativeFetch==='function'&&!nativeFetch.__aisR19Network){
+      if(typeof nativeFetch==='function'&&!state.fetchObserved){
         const wrappedFetch=function(input,init){
           let url='';try{url=typeof input==='string'?input:String(input&&input.url||'');}catch(_){}
-          const method=safe(init&&init.method||'GET',16);
+          const method=safe(init&&init.method||input&&input.method||'GET',16);
+        const upload=observeUpload(url,method,init&&init.body);
           return nativeFetch.apply(this,arguments).then(function(resp){
-            const status=Number(resp&&resp.status||0);recordNetwork('NETWORK_FETCH',url,status,'',{method:method,readyState:4});
-            if(status>=400&&resp&&typeof resp.clone==='function'){
+            const status=Number(resp&&resp.status||0);observeStatus(upload,status);recordNetwork('NETWORK_FETCH',url,status,'',{method:method,readyState:4});
+            if(state.enabled&&networkRelevant(url)&&!isLiveChannel(url)&&status>=400&&resp&&typeof resp.clone==='function'){
               try{resp.clone().text().then(function(text){let summary='';try{const parsed=JSON.parse(String(text||''));const e=extractErrorObject(parsed,0);if(e)summary=safe(['code='+safe(e.code||'',60),'status='+safe(e.status||'',100),'message='+redact(e.message||'',320)].filter(function(v){return v&&v.indexOf('=')<v.length-1;}).join(' '),520);}catch(_){}if(summary)recordNetwork('NETWORK_FETCH_BODY_ERROR',url,status,'',{method:method,readyState:4,responseError:summary});}).catch(function(){});}catch(_){}
             }
             return resp;
           },function(err){recordNetwork('NETWORK_FETCH_ERROR',url,0,String(err&&err.message||err||'fetch-error'),{method:method,readyState:0});throw err;});
         };
-        wrappedFetch.__aisR19Network=true;window.fetch=wrappedFetch;
+        wrappedFetch.__aisR19Network=true;window.fetch=wrappedFetch;state.fetchObserved=true;
       }
     }catch(e){diag('NETWORK_HOOK_ERROR',{target:'fetch',name:String(e&&e.name||'Error'),message:safe(e&&e.message||'',240)});}
   }
@@ -350,7 +366,7 @@ object AiStudioWebSessionR19ScreenVideoBridge {
       const changed=!!previous&&previous!==hash;
       if(changed)state.visualChanges++;
       state.visualHash=hash;
-      return {hash:hash,previous:previous,changed:changed,changes:state.visualChanges};
+      return {hash:hash,previous:previous,changed:changed,changes:state.visualChanges,pixels:data};
     }catch(e){
       state.visualSignatureErrors++;
       if(state.visualSignatureErrors<=3)diag('VISUAL_SIGNATURE_ERROR',{count:state.visualSignatureErrors,name:String(e&&e.name||'Error'),message:safe(e&&e.message||'',240)});
@@ -511,7 +527,10 @@ object AiStudioWebSessionR19ScreenVideoBridge {
   function buildSilentAudioStream(){
     try{
       const existing=state.silentAudioStream&&state.silentAudioStream.getAudioTracks?state.silentAudioStream.getAudioTracks():[];
-      if(existing.length&&existing[0].readyState!=='ended')return state.silentAudioStream;
+      if(existing.length&&existing[0].readyState!=='ended'){
+        if(state.silentAudioContext.state==='suspended')state.silentAudioContext.resume().catch(function(){});
+        return state.silentAudioStream.clone();
+      }
       const C=window.AudioContext||window.webkitAudioContext;if(!C)throw new Error('AudioContext unavailable');
       const context=new C({sampleRate:16000}),source=context.createOscillator(),gain=context.createGain(),dest=context.createMediaStreamDestination();
       source.type='sine';source.frequency.value=173;gain.gain.value=0;source.connect(gain);gain.connect(dest);source.start();
@@ -520,7 +539,7 @@ object AiStudioWebSessionR19ScreenVideoBridge {
       if(!tracks.length)throw new Error('silent-audio-track-unavailable');
       state.silentAudioContext=context;state.silentAudioSource=source;state.silentAudioGain=gain;state.silentAudioStream=stream;state.silentAudioTracks=tracks.length;
       diag('SILENT_AUDIO_READY',{tracks:tracks.length,readyState:String(tracks[0]&&tracks[0].readyState||''),sampleRate:Number(context.sampleRate||0),realMic:false});
-      return stream;
+      return stream.clone();
     }catch(e){
       state.silentAudioErrors++;
       diag('SILENT_AUDIO_ERROR',{count:state.silentAudioErrors,name:String(e&&e.name||'Error'),message:safe(e&&e.message||'',280)});
@@ -828,24 +847,12 @@ object AiStudioWebSessionR19ScreenVideoBridge {
         let heartbeatAttempted=false,heartbeatResult='',heartbeatError='';
         try{
           const d=window.__AIS_LIVE_DIRECT_ENGINE__;
-          if(d&&typeof d.queueScreenHeartbeat==='function'){
+          if(!firstFrameAt)firstFrameAt=Date.now();
+          if(d&&typeof d.queueScreenHeartbeat==='function'&&!state.proactiveVideo&&!state.duplex&&sceneChanged(visual.pixels)){
             heartbeatAttempted=true;state.heartbeatAttempts++;
             const h=d.queueScreenHeartbeat();
             try{heartbeatResult=safe(typeof h==='string'?h:JSON.stringify(h||{}),300);}catch(_){heartbeatResult=safe(String(h||''),300);}
-            if(typeof d.consumeDomHeartbeat==='function'){
-              const hbText=d.consumeDomHeartbeat();
-              if(hbText){
-                const domRes=sendDomChatHeartbeat(hbText);
-                if(domRes&&domRes.ok){
-                  state.domHeartbeatsSent++;
-                  if(typeof d.markDomHeartbeatSent==='function')d.markDomHeartbeatSent(domRes.via);
-                  if(state.domHeartbeatsSent<=3||state.domHeartbeatsSent%10===0)diag('DOM_HEARTBEAT_SENT',{count:state.domHeartbeatsSent,via:domRes.via,tag:domRes.tag});
-                }else{
-                  state.domHeartbeatSkips++;
-                  if(state.domHeartbeatSkips<=3)diag('DOM_HEARTBEAT_SKIP',{count:state.domHeartbeatSkips,reason:domRes&&domRes.reason||'no-composer'});
-                }
-              }
-            }
+
           }
         }catch(e){
           state.heartbeatErrors++;heartbeatError=safe(e&&e.message||e||'heartbeat-error',240);
@@ -879,69 +886,164 @@ object AiStudioWebSessionR19ScreenVideoBridge {
       return true;
     }catch(_){return false;}
   }
-  function sendDomChatHeartbeat(text){
-    try{
-      const all=collectDeep().all;
-      let best=null,bestScore=-1;
-      for(let i=0;i<all.length;i++){
-        const el=all[i];if(!visible(el))continue;
-        const t=tag(el),r=role(el);
-        const isEditable=t==='TEXTAREA'||(t==='INPUT'&&(!el.type||el.type==='text'||el.type==='search'))||el.isContentEditable||r==='textbox';
-        if(!isEditable||el.disabled||el.readOnly)continue;
-        const meta=(attr(el,'placeholder')+' '+attr(el,'aria-label')+' '+attr(el,'name')+' '+attr(el,'id')+' '+attr(el,'class')).toLowerCase();
-        if(/system|instruction|api.?key|search|filter|model|voice|language/.test(meta))continue;
-        let score=10;
-        if(/type|ask|something|message|chat|prompt|send|nhập|hỏi/.test(meta))score+=50;
-        if(t==='TEXTAREA')score+=20;
-        try{const rect=el.getBoundingClientRect();if(rect.top>window.innerHeight*0.35)score+=25;}catch(_){}
-        if(score>bestScore){bestScore=score;best=el;}
+  // A click is an attempt. Only a matching WebChannel request with HTTP 2xx confirms transport.
+  let pendingDom=null,nextAttemptAt=0,firstFrameAt=0,acceptedImages=0,failedAttempts=0;
+  // Compare the 16x16 thumbnail to the last requested scene, ignoring small overlays.
+  let lastScene=null,sceneAt=0,initialAttempted=false;
+  function sceneChanged(pixels){
+    if(sceneAt){
+      if(!pixels||!lastScene||Date.now()-sceneAt<6000)return false;
+      let different=0;
+      for(let i=0;i<pixels.length;i+=4){
+        if(Math.abs(pixels[i]-lastScene[i])+Math.abs(pixels[i+1]-lastScene[i+1])+Math.abs(pixels[i+2]-lastScene[i+2])>105)different++;
       }
-      if(!best)return {ok:false,reason:'composer-not-found'};
-      if(state.domHeartbeatsSent===0&&state.domHeartbeatSkips===0){
-        const btns=[];
-        for(let i=0;i<all.length&&btns.length<12;i++){
-          const el=all[i];if(!visible(el))continue;
-          const t=tag(el),r=role(el);
-          if(t!=='BUTTON'&&r!=='button'&&r!=='switch'&&t!=='MAT-SLIDE-TOGGLE')continue;
-          const lbl=safe((attr(el,'aria-label')||'')+'|'+safe(el.textContent||'',40),60).trim();
-          if(lbl&&lbl!=='|')btns.push(t+':'+lbl);
-        }
-        diag('DOM_COMPOSER_PROBE',{tag:tag(best),ph:safe(attr(best,'placeholder'),60),aria:safe(attr(best,'aria-label'),60),cls:safe(attr(best,'class'),80),buttons:btns});
-      }
-      if(!setNativeInputValue(best,String(text||'')))return {ok:false,reason:'set-value-failed'};
-      let sendBtn=null,sendScore=-1;
-      let bestTop=0;try{bestTop=best.getBoundingClientRect().top;}catch(_){}
-      for(let i=0;i<all.length;i++){
-        const el=all[i];if(!visible(el))continue;
-        const t=tag(el),r=role(el);
-        if(t!=='BUTTON'&&r!=='button')continue;
-        if(el.disabled||attr(el,'aria-disabled')==='true')continue;
-        const label=(attr(el,'aria-label')+' '+safe(el.textContent||'',80)+' '+attr(el,'data-testid')+' '+attr(el,'class')).toLowerCase();
-        if(!/(send|submit|run)|arrow_upward|gửi/.test(label))continue;
-        if(/stop|cancel|close|delete|clear|mic|camera|screen|video/.test(label))continue;
-        let s=20;
-        if(/send|arrow_upward|gửi/.test(label))s+=40;
-        try{const rect=el.getBoundingClientRect();if(Math.abs(rect.top-bestTop)<160)s+=30;}catch(_){}
-        if(s>sendScore){sendScore=s;sendBtn=el;}
-      }
-      if(sendBtn){
-        sendBtn.click();
-        return {ok:true,via:'send-button',tag:tag(best)};
-      }
-      best.focus();
-      best.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true,composed:true}));
-      best.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true,composed:true}));
-      return {ok:true,via:'enter-key',tag:tag(best)};
-    }catch(e){return {ok:false,reason:safe(e&&e.message||'dom-heartbeat-error',120)};}
+      if(different<64)return false;
+    }
+    sceneAt=Date.now();lastScene=pixels||null;
+    return true;
   }
-  function setProactiveVideo(enabled){
+  function readComposer(el){return String(el.isContentEditable?el.textContent:el.value||'');}
+  function finishAttempt(job,success,reason){
+    if(!job||job!==pendingDom)return;
+    pendingDom=null;
+    clearTimeout(job.timer);
+    if(success){
+      state.domHeartbeatsSent++;
+      failedAttempts=0;
+      if(!job.initial)job.direct.markDomHeartbeatSent(job.via);
+      diag('DOM_HEARTBEAT_SENT',{via:job.via,count:state.domHeartbeatsSent});
+    }else{
+      failedAttempts++;
+      // Never resend an unconfirmed message on a timer.
+      nextAttemptAt=Number.POSITIVE_INFINITY;
+      if(job.el.isConnected&&readComposer(job.el)===job.text)setNativeInputValue(job.el,'');
+      diag('DOM_HEARTBEAT_UNCONFIRMED',{reason:reason,count:failedAttempts});
+    }
+  }
+  function observeUpload(url,method,body){
+    try{
+      if(!state.enabled||!/^POST$/i.test(method)||!isLiveChannel(url))return null;
+      if(body instanceof URLSearchParams)body=body.toString();
+      if(body instanceof ArrayBuffer||ArrayBuffer.isView(body)){
+        if(body.byteLength>2000000)return null;
+        body=new TextDecoder().decode(body);
+      }
+      if(typeof body!=='string')return null;
+      const image=state.framesDrawn>0&&/image(?:\/|%2F)jpeg|(?:\/|%2F)9j(?:\/|%2F)/i.test(body);
+      const job=pendingDom;
+      if(!job||!job.via)return image?{image:true}:null;
+      const encoded=encodeURIComponent(job.text);
+      const matched=body.includes(job.text)||body.includes(encoded)||body.includes(encoded.replace(/%20/g,'+'));
+      return {image:image,job:matched?job:null};
+    }catch(_){return null;}
+  }
+  function observeStatus(upload,status){
+    if(!upload||status<200)return;
+    if(upload.image&&status<300&&++acceptedImages===1)diag('WEBCHANNEL_IMAGE_HTTP_OK',{status:status});
+    if(upload.job)finishAttempt(upload.job,status<300,'http-'+status);
+  }
+  function pumpDomHeartbeat(){
+    if(!state.enabled||state.duplex||pendingDom||!firstFrameAt||Date.now()<nextAttemptAt)return;
+    if(!acceptedImages&&!state.rtcFramesSent&&Date.now()-firstFrameAt<2500)return;
+    const direct=window.__AIS_LIVE_DIRECT_ENGINE__;
+    if(!direct||!direct.consumeDomHeartbeat)return;
+    const initial=state.proactiveVideo;
+    if(initial){
+      const info=direct.describe();
+      const boot=window.__AIS_R17_PRODUCTION__;
+      const out=window.__AIS_LIVE_OUTPUT_ENGINE__;
+      if(initialAttempted||!info.interactionMode||info.lastScreenAudioAt||state.proactiveSynced||
+         Date.now()-firstFrameAt<6000||(boot&&boot.describe().videoRequested)||
+         (out&&out.describe().textEvents>0))return;
+    }
+    const prompt=initial?'Hãy bắt đầu mô tả cảnh hiện tại. Sau đó chủ động mô tả khi có diễn biến mới.':direct.consumeDomHeartbeat();
+    if(!prompt)return;
+    nextAttemptAt=Date.now()+2000;
+    const text=!initial&&state.domHeartbeatsSent===0&&!direct.describe().lastScreenAudioAt?
+      'Hãy mô tả ngay hình ảnh hiện tại theo hướng dẫn của phiên, kể cả khi hình ảnh đang đứng yên.':prompt;
+    const candidates=collectDeep().all.filter(function(el){
+      const t=tag(el);
+      if(!(t==='TEXTAREA'||(t==='INPUT'&&el.type==='text')||el.isContentEditable)||el.disabled||el.readOnly||!visible(el))return false;
+      if(el.isContentEditable&&el.parentElement&&el.parentElement.isContentEditable)return false;
+      const meta=['placeholder','aria-label','name','id','class','data-testid'].map(function(k){return attr(el,k);}).join(' ').toLowerCase();
+      if(/system|instruction|api.?key|search|filter|voice|language|title|vocabulary/.test(meta))return false;
+      return /type|ask|something|message|chat|prompt|send|nhập|hỏi|tin nhắn/.test(meta);
+    });
+    if(candidates.length===1&&readComposer(candidates[0]).trim())return;
+    if(candidates.length!==1){
+      if(++state.domHeartbeatSkips<=3)diag('DOM_HEARTBEAT_SKIP',{candidates:candidates.length,reason:'missing-or-ambiguous'});
+      return;
+    }
+    const el=candidates[0],job={el:el,text:text,direct:direct,initial:initial,via:'',started:Date.now()};
+    pendingDom=job;
+    job.timer=setTimeout(function(){finishAttempt(job,false,'no-matching-http');},10000);
+    if(!setNativeInputValue(el,text))return finishAttempt(job,false,'input');
+    function send(){
+      if(job!==pendingDom)return;
+      try{
+        if(!state.enabled||state.duplex||!el.isConnected||!visible(el)||readComposer(el)!==text||
+             (initial?(!state.proactiveVideo||state.proactiveSynced||direct.describe().lastScreenAudioAt):direct.consumeDomHeartbeat()!==prompt))
+          return finishAttempt(job,false,'composer-changed');
+        const top=el.getBoundingClientRect().top;
+        const buttons=collectDeep().all.filter(function(btn){
+          if((tag(btn)!=='BUTTON'&&role(btn)!=='button')||!visible(btn))return false;
+          if(el.form&&btn.form&&el.form!==btn.form)return false;
+          if(Math.abs(btn.getBoundingClientRect().top-top)>160)return false;
+          const label=[attr(btn,'aria-label'),safe(btn.textContent||'',80),attr(btn,'data-testid'),attr(btn,'class')].join(' ').toLowerCase();
+          const run=[attr(btn,'aria-label'),attr(btn,'title'),attr(btn,'mattooltip'),safe(btn.textContent||'',60)]
+            .some(function(v){return /^(run|chạy)(?:\s*\((?:ctrl|cmd|⌘)[^)]*\))?$/i.test(v.trim());});
+          if(run&&!/stop|cancel|delete|camera|video|feedback|example/.test(label)){
+            const shared=el.form&&btn.form===el.form;
+            return shared||Math.abs(btn.getBoundingClientRect().top-top)<90;
+          }
+          return /\b(send|submit)\b|arrow_upward|gửi/.test(label)&&!/stop|cancel|delete|mic|camera|screen|video|feedback|phản hồi/.test(label);
+        });
+        if(!state.composerProbed){
+          state.composerProbed=true;
+          diag('DOM_COMPOSER_PROBE',{tag:tag(el),buttons:buttons.length,
+            run:buttons.some(function(btn){return /\brun\b/i.test(label(btn));}),
+            disabled:buttons.some(function(btn){return btn.disabled||attr(btn,'aria-disabled')==='true';})});
+        }
+        if(buttons.length>1)return finishAttempt(job,false,'ambiguous-send');
+        const btn=buttons[0];
+        if(!btn||btn.disabled||attr(btn,'aria-disabled')==='true'){
+          if(Date.now()-job.started<1000)return setTimeout(send,150);
+          return finishAttempt(job,false,btn?'disabled':'missing-send');
+        }
+        if(initial)initialAttempted=true;
+        job.via='send-button';
+        diag('DOM_HEARTBEAT_ATTEMPT',{via:job.via,initial:initial});
+        btn.click();
+      }catch(_){finishAttempt(job,false,'dispatch');}
+    }
+    setTimeout(send,100);
+  }
+
+  function setProactiveVideo(enabled,model,instruction){
+    state.duplex=model==='gemini-live-duplex-1';
+    state.screenInstruction=String(instruction||'');
     state.proactiveVideo=enabled===true;
     state.proactiveSynced=false;
     state.proactiveSyncAttempts=0;
+    prepareScreenControls();
     return {ok:true,proactiveVideo:state.proactiveVideo};
   }
+  function prepareScreenControls(){
+    if(!state.enabled)return;
+    syncProactiveToggle();
+    if(!state.screenInstruction||state.instructionFilled||state.startObservedAt)return;
+    const inputs=collectDeep().all.filter(function(el){
+      if((tag(el)!=='TEXTAREA'&&!el.isContentEditable)||!visible(el)||el.disabled||el.readOnly)return false;
+      const name=['aria-label','placeholder','name','data-testid'].map(function(k){return attr(el,k);}).join(' ');
+      return /system[ _-]*(instructions?|prompt)|hướng dẫn hệ thống/i.test(name);
+    });
+    if(inputs.length!==1||readComposer(inputs[0]).trim())return;
+    state.instructionFilled=setNativeInputValue(inputs[0],state.screenInstruction)&&readComposer(inputs[0])===state.screenInstruction;
+    diag('INSTRUCTION_FIELD',{filled:state.instructionFilled});
+  }
   function syncProactiveToggle(){
-    if(!state.enabled||state.proactiveSynced||state.proactiveSyncAttempts>=6)return;
+    if(!state.enabled||state.duplex||state.proactiveSynced||state.proactiveSyncAttempts>=30)return;
+    if(state.proactiveSyncAttempts===29)diag('PROACTIVE_TOGGLE_UNVERIFIED',{desired:state.proactiveVideo});
     state.proactiveSyncAttempts++;
     try{
       const all=collectDeep().all;
@@ -949,16 +1051,22 @@ object AiStudioWebSessionR19ScreenVideoBridge {
         const el=all[i];if(!visible(el))continue;
         const t=tag(el),r=role(el);
         const isToggle=(t==='INPUT'&&el.type==='checkbox')||r==='switch'||t==='MAT-SLIDE-TOGGLE';
-        if(!isToggle)continue;
-        const parentText=el.parentElement?safe(el.parentElement.textContent||'',120):'';
+        if(!isToggle||el.disabled||attr(el,'aria-disabled')==='true')continue;
+        if(t==='MAT-SLIDE-TOGGLE'&&el.querySelector('input,[role="switch"]'))continue;
+        const parentText=el.parentElement&&el.parentElement.querySelectorAll('input,[role="switch"]').length===1?safe(el.parentElement.textContent||'',120):'';
         const label=(attr(el,'aria-label')+' '+attr(el,'name')+' '+attr(el,'id')+' '+safe(el.textContent||'',80)+' '+parentText).toLowerCase();
-        if(!/proactive|chủ động/.test(label))continue;
-        const checked=(t==='INPUT'&&el.checked===true)||attr(el,'aria-checked')==='true'||(el.classList&&el.classList.contains('mat-mdc-slide-toggle-checked'));
+        if(!/proactive|chủ động/.test(label)||!/video|vision|visual|hình ảnh|camera/.test(label)||/proactive audio/.test(label))continue;
+        const aria=attr(el,'aria-checked');
+        if(t!=='INPUT'&&aria!=='true'&&aria!=='false')continue;
+        const checked=t==='INPUT'?el.checked===true:aria==='true';
         if(checked!==state.proactiveVideo){
+          if(state.proactiveClickAt&&Date.now()-state.proactiveClickAt<4000)return;
+          state.proactiveClickAt=Date.now();
           el.click();
-          diag('PROACTIVE_TOGGLE_SYNCED',{desired:state.proactiveVideo,changed:true,tag:t});
+          diag('PROACTIVE_TOGGLE_ATTEMPT',{desired:state.proactiveVideo,tag:t});
+          return;
         }else{
-          diag('PROACTIVE_TOGGLE_SYNCED',{desired:state.proactiveVideo,changed:false,tag:t});
+          diag('PROACTIVE_TOGGLE_SYNCED',{desired:state.proactiveVideo,changed:!!state.proactiveClickAt,tag:t});
         }
         state.proactiveSynced=true;
         return;
@@ -969,11 +1077,11 @@ object AiStudioWebSessionR19ScreenVideoBridge {
     state.enabled=enabled!==false;state.allowRealMicInput=allowRealMicInput===true;state.configuredAt=Date.now();installPageDiagnostics();installTransportDiagnostics();installMediaHooks();installWebRtcDiagnostics();if(state.enabled)ensureVideo();
     diag('CONFIG',{enabled:state.enabled,allowRealMicInput:state.allowRealMicInput,videoTrackReady:!!(state.videoTrack&&state.videoTrack.readyState!=='ended'),transport:'camera-gum',cameraBeforeStart:false,cameraAfterStartProgress:true,singleCameraClick:false,maxCameraTapAttempts:MAX_CAMERA_TAP_ATTEMPTS,displayMediaPassiveFallback:true,silentAudioWhenMicDisabled:true,pageDiagnostics:true,networkDiagnostics:true});return describe();
   }
-  function describe(){return {ok:true,version:VERSION,enabled:state.enabled,allowRealMicInput:state.allowRealMicInput,transport:'camera-gum',cameraBeforeStart:false,cameraAfterStartProgress:true,cameraTransportReady:state.cameraTransportReady,cameraTransportReadyAgeMs:state.cameraTransportReadyAt?Date.now()-state.cameraTransportReadyAt:-1,videoTrackReady:!!(state.videoTrack&&state.videoTrack.readyState!=='ended'),masterTrackEnds:state.masterTrackEnds,videoClonesCreated:state.videoClonesCreated,videoClonesEnded:state.videoClonesEnded,gumVideoRequests:state.gumVideoRequests,gumCombinedRequests:state.gumCombinedRequests,displayRequests:state.displayRequests,realAudioRequests:state.realAudioRequests,realAudioTracks:state.realAudioTracks,realAudioErrors:state.realAudioErrors,silentAudioRequests:state.silentAudioRequests,silentAudioTracks:state.silentAudioTracks,silentAudioErrors:state.silentAudioErrors,micPermissionRequests:state.micPermissionRequests,micPermissionTimeouts:state.micPermissionTimeouts,framePushCalls:state.framePushCalls,frameRejectDisabled:state.frameRejectDisabled,frameRejectEmpty:state.frameRejectEmpty,frameRejectTooLarge:state.frameRejectTooLarge,frameRejectVideoUnavailable:state.frameRejectVideoUnavailable,frameDecodeStarts:state.frameDecodeStarts,frameDecodeSuccess:state.frameDecodeSuccess,frameRequestAttempts:state.frameRequestAttempts,frameRequestErrors:state.frameRequestErrors,heartbeatAttempts:state.heartbeatAttempts,heartbeatErrors:state.heartbeatErrors,lastNativeFrameSeq:state.lastNativeFrameSeq,framesQueued:state.framesQueued,framesDrawn:state.framesDrawn,frameErrors:state.frameErrors,staleFrameDrops:state.staleFrameDrops,cameraScans:state.cameraScans,cameraCandidates:state.cameraCandidates,cameraClicks:state.cameraClicks,cameraRetries:state.cameraRetries,maxCameraTapAttempts:MAX_CAMERA_TAP_ATTEMPTS,lastCameraClickAgeMs:state.lastCameraClickAt?Date.now()-state.lastCameraClickAt:-1,lastCameraLabel:state.lastCameraLabel,cameraGateScans:state.cameraGateScans,cameraGateReason:state.cameraGateReason,cameraBlockedByPageError:state.cameraBlockedByPageError,startAttemptSeen:state.startAttemptSeen,startObservedAgeMs:state.startObservedAt?Date.now()-state.startObservedAt:-1,postStartProgress:state.postStartProgress,postStartProgressKind:state.postStartProgressKind,postStartProgressAgeMs:state.postStartProgressAt?Date.now()-state.postStartProgressAt:-1,pageErrorCount:state.pageErrorCount,lastPageError:state.lastPageError,lastPageErrorAgeMs:state.lastPageErrorAt?Date.now()-state.lastPageErrorAt:-1,networkEvents:state.networkEvents,positiveNetworkEvents:state.positiveNetworkEvents,lastNetworkStatus:state.lastNetworkStatus,lastNetworkReadyState:state.lastNetworkReadyState,lastNetworkPath:state.lastNetworkPath,lastNetworkError:state.lastNetworkError,lastNetworkResponseError:state.lastNetworkResponseError,lastNetworkAgeMs:state.lastNetworkAt?Date.now()-state.lastNetworkAt:-1,lastFrameAgeMs:state.lastFrameAt?Date.now()-state.lastFrameAt:-1,masterTrackId:state.masterTrackId,lastCloneTrackId:state.lastCloneTrackId,visualHash:state.visualHash,visualChanges:state.visualChanges,visualSignatureErrors:state.visualSignatureErrors,rtcVideoSendersSeen:state.rtcVideoSendersSeen,rtcReplaceTrackCalls:state.rtcReplaceTrackCalls,rtcStatsPolls:state.rtcStatsPolls,rtcStatsErrors:state.rtcStatsErrors,rtcFramesEncoded:state.rtcFramesEncoded,rtcFramesSent:state.rtcFramesSent,rtcBytesSent:state.rtcBytesSent,rtcPacketsSent:state.rtcPacketsSent,rtcLastStatsAgeMs:state.rtcLastStatsAt?Date.now()-state.rtcLastStatsAt:-1,rtcLastSenderTrackId:state.rtcLastSenderTrackId,rtcLastDeltaFramesEncoded:state.rtcLastDeltaFramesEncoded,rtcLastDeltaBytesSent:state.rtcLastDeltaBytesSent};}
+  function describe(){return {ok:true,version:VERSION,acceptedImages:acceptedImages,unconfirmedAttempts:failedAttempts,composerSkips:state.domHeartbeatSkips,confirmedPrompts:state.domHeartbeatsSent,proactiveSynced:state.proactiveSynced,enabled:state.enabled,allowRealMicInput:state.allowRealMicInput,transport:'camera-gum',cameraBeforeStart:false,cameraAfterStartProgress:true,cameraTransportReady:state.cameraTransportReady,cameraTransportReadyAgeMs:state.cameraTransportReadyAt?Date.now()-state.cameraTransportReadyAt:-1,videoTrackReady:!!(state.videoTrack&&state.videoTrack.readyState!=='ended'),masterTrackEnds:state.masterTrackEnds,videoClonesCreated:state.videoClonesCreated,videoClonesEnded:state.videoClonesEnded,gumVideoRequests:state.gumVideoRequests,gumCombinedRequests:state.gumCombinedRequests,displayRequests:state.displayRequests,realAudioRequests:state.realAudioRequests,realAudioTracks:state.realAudioTracks,realAudioErrors:state.realAudioErrors,silentAudioRequests:state.silentAudioRequests,silentAudioTracks:state.silentAudioTracks,silentAudioErrors:state.silentAudioErrors,micPermissionRequests:state.micPermissionRequests,micPermissionTimeouts:state.micPermissionTimeouts,framePushCalls:state.framePushCalls,frameRejectDisabled:state.frameRejectDisabled,frameRejectEmpty:state.frameRejectEmpty,frameRejectTooLarge:state.frameRejectTooLarge,frameRejectVideoUnavailable:state.frameRejectVideoUnavailable,frameDecodeStarts:state.frameDecodeStarts,frameDecodeSuccess:state.frameDecodeSuccess,frameRequestAttempts:state.frameRequestAttempts,frameRequestErrors:state.frameRequestErrors,heartbeatAttempts:state.heartbeatAttempts,heartbeatErrors:state.heartbeatErrors,lastNativeFrameSeq:state.lastNativeFrameSeq,framesQueued:state.framesQueued,framesDrawn:state.framesDrawn,frameErrors:state.frameErrors,staleFrameDrops:state.staleFrameDrops,cameraScans:state.cameraScans,cameraCandidates:state.cameraCandidates,cameraClicks:state.cameraClicks,cameraRetries:state.cameraRetries,maxCameraTapAttempts:MAX_CAMERA_TAP_ATTEMPTS,lastCameraClickAgeMs:state.lastCameraClickAt?Date.now()-state.lastCameraClickAt:-1,lastCameraLabel:state.lastCameraLabel,cameraGateScans:state.cameraGateScans,cameraGateReason:state.cameraGateReason,cameraBlockedByPageError:state.cameraBlockedByPageError,startAttemptSeen:state.startAttemptSeen,startObservedAgeMs:state.startObservedAt?Date.now()-state.startObservedAt:-1,postStartProgress:state.postStartProgress,postStartProgressKind:state.postStartProgressKind,postStartProgressAgeMs:state.postStartProgressAt?Date.now()-state.postStartProgressAt:-1,pageErrorCount:state.pageErrorCount,lastPageError:state.lastPageError,lastPageErrorAgeMs:state.lastPageErrorAt?Date.now()-state.lastPageErrorAt:-1,networkEvents:state.networkEvents,positiveNetworkEvents:state.positiveNetworkEvents,lastNetworkStatus:state.lastNetworkStatus,lastNetworkReadyState:state.lastNetworkReadyState,lastNetworkPath:state.lastNetworkPath,lastNetworkError:state.lastNetworkError,lastNetworkResponseError:state.lastNetworkResponseError,lastNetworkAgeMs:state.lastNetworkAt?Date.now()-state.lastNetworkAt:-1,lastFrameAgeMs:state.lastFrameAt?Date.now()-state.lastFrameAt:-1,masterTrackId:state.masterTrackId,lastCloneTrackId:state.lastCloneTrackId,visualHash:state.visualHash,visualChanges:state.visualChanges,visualSignatureErrors:state.visualSignatureErrors,rtcVideoSendersSeen:state.rtcVideoSendersSeen,rtcReplaceTrackCalls:state.rtcReplaceTrackCalls,rtcStatsPolls:state.rtcStatsPolls,rtcStatsErrors:state.rtcStatsErrors,rtcFramesEncoded:state.rtcFramesEncoded,rtcFramesSent:state.rtcFramesSent,rtcBytesSent:state.rtcBytesSent,rtcPacketsSent:state.rtcPacketsSent,rtcLastStatsAgeMs:state.rtcLastStatsAt?Date.now()-state.rtcLastStatsAt:-1,rtcLastSenderTrackId:state.rtcLastSenderTrackId,rtcLastDeltaFramesEncoded:state.rtcLastDeltaFramesEncoded,rtcLastDeltaBytesSent:state.rtcLastDeltaBytesSent};}
 
   installPageDiagnostics();installTransportDiagnostics();installMediaHooks();installWebRtcDiagnostics();
   window.__AIS_R19_SCREEN_VIDEO__={version:VERSION,configure:configure,setProactiveVideo:setProactiveVideo,pushJpeg:pushJpeg,describe:describe};
-  setInterval(function(){installMediaHooks();installTransportDiagnostics();installWebRtcDiagnostics();tryEnableVideoInput();syncProactiveToggle();},800);
+  setInterval(function(){installMediaHooks();installTransportDiagnostics();installWebRtcDiagnostics();tryEnableVideoInput();prepareScreenControls();pumpDomHeartbeat();},800);
   setInterval(function(){if(state.enabled)pollRtcVideoStats();},1000);
   setInterval(function(){if(state.enabled)scanPageErrors();},PAGE_ERROR_SCAN_MS);
   diag('ENGINE_INSTALLED',{version:VERSION,transport:'camera-gum',cameraBeforeStart:false,cameraAfterStartProgress:true,singleCameraClick:false,maxCameraTapAttempts:MAX_CAMERA_TAP_ATTEMPTS,displayMediaPassiveFallback:true,silentAudioWhenMicDisabled:true,pageDiagnostics:true,networkDiagnostics:true});

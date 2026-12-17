@@ -177,7 +177,10 @@ class AiStudioWebSessionR18SourceTest {
         assertTrue(screenBridge.contains("allowRealMicInput"))
         assertTrue(screenBridge.contains("realAudio:false,silentAudio:true"))
 
-        assertTrue(realtime.contains(".configure(true,false)"))
+        assertTrue(realtime.contains(".configure(true,\$screenMicEnabled)"))
+        assertTrue(realtime.contains("screenMicEnabled && !closed.get()"))
+        assertTrue(realtime.contains("req.origin.host == \"aistudio.google.com\""))
+        assertTrue(realtime.contains("req.origin.scheme == \"https\""))
         assertTrue(realtime.contains("val allowRealMic = !screenDescription"))
         assertTrue(realtime.contains("WAITING_VIDEO_TRANSPORT"))
         assertTrue(realtime.contains("cameraTransportReady"))

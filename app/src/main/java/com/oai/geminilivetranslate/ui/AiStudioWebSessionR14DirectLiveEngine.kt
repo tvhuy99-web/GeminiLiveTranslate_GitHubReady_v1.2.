@@ -74,8 +74,7 @@ object AiStudioWebSessionR14DirectLiveEngine {
     if(node===null)return 'null';
     if(Array.isArray(node))return '['+node.slice(0,12).map(function(x){return shapeVal(x,d+1);}).join(',')+(node.length>12?',...':'')+']#'+node.length;
     if(typeof node==='string'){
-      if(node.length<=36&&!/^[A-Za-z0-9+/=_-]{28,}$/.test(node))return JSON.stringify(node);
-      if(/^audio\/|^image\//i.test(node))return JSON.stringify(node.slice(0,32));
+      if(/^audio\/|^image\//i.test(node))return node.split(';')[0].slice(0,16);
       return 'str#'+node.length;
     }
     if(typeof node==='number')return String(node);
@@ -105,16 +104,16 @@ object AiStudioWebSessionR14DirectLiveEngine {
         }else if(s.indexOf('=')>=0){
           try{
             const sp=new URLSearchParams(s);
-            sp.forEach(function(_,k){if(keys.length<8)keys.push(k);});
+            sp.forEach(function(_,k){if(keys.length<8)keys.push(/^[a-z_0-9]{1,30}$/i.test(k)?k:'other');});
             const d0=sp.get('req0___data__');
             if(d0){
               try{reqShape=shapeVal(JSON.parse(d0),0).slice(0,500);}catch(_){reqShape='req0-raw#'+d0.length;}
             }else{
-              reqShape=s.slice(0,140).replace(/[A-Za-z0-9+/=]{32,}/g,'<b64>');
+              reqShape='opaque#'+s.length;
             }
           }catch(_){reqShape='qs-err#'+s.length;}
         }else{
-          reqShape=s.slice(0,140).replace(/[A-Za-z0-9+/=]{32,}/g,'<b64>');
+          reqShape='opaque#'+s.length;
         }
       }
       emit('INTERACTION_REQ_SHAPE',{n:state.interactionReqShapesLogged,via:via||'?',method:String(method||''),bodyType:t,chars:typeof s==='string'?s.length:-1,keys:keys,reqShape:reqShape});
@@ -170,7 +169,7 @@ object AiStudioWebSessionR14DirectLiveEngine {
         state.templateObserved=true;state.templateMime=p.slot.mime;state.templatePayloadChars=p.slot.chars;
         emit('AUDIO_TEMPLATE_CAPTURED',{mime:p.slot.mime,payloadChars:p.slot.chars,pathDepth:p.slot.path.length});
       }
-      if(state.screenHeartbeatEnabled&&state.screenSetupComplete&&state.screenHeartbeatPending&&!state.screenTurnInFlight&&!heartbeatInjected){
+      if(!state.interactionMode&&state.screenHeartbeatEnabled&&state.screenSetupComplete&&state.screenHeartbeatPending&&!state.screenTurnInFlight&&!heartbeatInjected){
         const realtime=Array.isArray(p.parsed)&&Array.isArray(p.parsed[2])?p.parsed[2]:null;
         if(realtime&&state.screenHeartbeatText){
           try{
@@ -264,7 +263,7 @@ object AiStudioWebSessionR14DirectLiveEngine {
     return {body:body,carrierFrames:carrierFrames,replaced:0,videoReplaced:0,heartbeatInjected:0};
   }
   function describe(){
-    return {ok:true,version:VERSION,armed:state.armed,queueDepth:state.queue.length,videoPending:!!state.latestVideo,videoEnqueued:state.videoEnqueued,videoReplaced:state.videoReplaced,videoDropped:state.videoDropped,carrierRequests:state.carrierRequests,carrierFrames:state.carrierFrames,replacedFrames:state.replacedFrames,rejectedFrames:state.rejectedFrames,droppedFrames:state.droppedFrames,injectedRequests:state.injectedRequests,injectedHttp2xx:state.injectedHttp2xx,injectedHttpError:state.injectedHttpError,injectedZeroStatusEnd:state.injectedZeroStatusEnd,templateObserved:state.templateObserved,templateMime:state.templateMime,templatePayloadChars:state.templatePayloadChars,lastCarrierAgeMs:state.lastCarrierAt?Date.now()-state.lastCarrierAt:-1,lastReplaceAgeMs:state.lastReplaceAt?Date.now()-state.lastReplaceAt:-1,lastStatus:state.lastStatus,screenHeartbeatEnabled:state.screenHeartbeatEnabled,screenSetupComplete:state.screenSetupComplete,screenHeartbeatPending:state.screenHeartbeatPending,screenTurnInFlight:state.screenTurnInFlight,screenHeartbeatsQueued:state.screenHeartbeatsQueued,screenHeartbeatsInjected:state.screenHeartbeatsInjected,screenAudioStreamEndsInjected:state.screenAudioStreamEndsInjected,screenHeartbeatAudioCleared:state.screenHeartbeatAudioCleared,screenHeartbeatProtocolErrors:state.screenHeartbeatProtocolErrors,screenTurnStallWarnings:state.screenTurnStallWarnings,screenTurnCompletes:state.screenTurnCompletes,lastScreenHeartbeatAgeMs:state.lastScreenHeartbeatAt?Date.now()-state.lastScreenHeartbeatAt:-1};
+    return {ok:true,version:VERSION,armed:state.armed,queueDepth:state.queue.length,videoPending:!!state.latestVideo,videoEnqueued:state.videoEnqueued,videoReplaced:state.videoReplaced,videoDropped:state.videoDropped,carrierRequests:state.carrierRequests,carrierFrames:state.carrierFrames,replacedFrames:state.replacedFrames,rejectedFrames:state.rejectedFrames,droppedFrames:state.droppedFrames,injectedRequests:state.injectedRequests,injectedHttp2xx:state.injectedHttp2xx,injectedHttpError:state.injectedHttpError,injectedZeroStatusEnd:state.injectedZeroStatusEnd,templateObserved:state.templateObserved,templateMime:state.templateMime,templatePayloadChars:state.templatePayloadChars,lastCarrierAgeMs:state.lastCarrierAt?Date.now()-state.lastCarrierAt:-1,lastReplaceAgeMs:state.lastReplaceAt?Date.now()-state.lastReplaceAt:-1,lastStatus:state.lastStatus,screenHeartbeatEnabled:state.screenHeartbeatEnabled,screenSetupComplete:state.screenSetupComplete,screenHeartbeatPending:state.screenHeartbeatPending,screenTurnInFlight:state.screenTurnInFlight,screenHeartbeatsQueued:state.screenHeartbeatsQueued,screenHeartbeatsInjected:state.screenHeartbeatsInjected,screenAudioStreamEndsInjected:state.screenAudioStreamEndsInjected,screenHeartbeatAudioCleared:state.screenHeartbeatAudioCleared,screenHeartbeatProtocolErrors:state.screenHeartbeatProtocolErrors,screenTurnStallWarnings:state.screenTurnStallWarnings,screenTurnCompletes:state.screenTurnCompletes,interactionMode:state.interactionMode,lastScreenAudioAt:state.lastScreenAudioAt,lastScreenHeartbeatAgeMs:state.lastScreenHeartbeatAt?Date.now()-state.lastScreenHeartbeatAt:-1};
   }
   function enqueue(frames){
     const input=Array.isArray(frames)?frames:[frames];let accepted=0,rejected=0,dropped=0;
@@ -280,7 +279,7 @@ object AiStudioWebSessionR14DirectLiveEngine {
   function enqueueVideo(frame){const s=String(frame||'');if(!validVideo(s)){state.videoDropped++;emit('VIDEO_QUEUE',{accepted:0,rejected:1,videoDropped:state.videoDropped});return {ok:false,accepted:0,rejected:1,videoPending:!!state.latestVideo};}if(state.latestVideo)state.videoDropped++;state.latestVideo=s;state.videoEnqueued++;emit('VIDEO_QUEUE',{accepted:1,videoPending:true,videoEnqueued:state.videoEnqueued,videoDropped:state.videoDropped});return {ok:true,accepted:1,rejected:0,videoPending:true,videoEnqueued:state.videoEnqueued,videoDropped:state.videoDropped};}
   function configureScreenHeartbeat(enabled,text){
     state.screenHeartbeatEnabled=enabled===true;state.screenHeartbeatText=state.screenHeartbeatEnabled?String(text||'').trim().slice(0,4000):'';
-    state.screenSetupComplete=false;
+    if(!state.screenHeartbeatEnabled)state.screenSetupComplete=false;
     if(!state.screenHeartbeatEnabled){state.screenHeartbeatPending=false;state.screenTurnInFlight=false;}
     emit('SCREEN_HEARTBEAT_CONFIG',{enabled:state.screenHeartbeatEnabled,setupComplete:false,textChars:state.screenHeartbeatText.length,realtimeTextField:5});
     return describe();
@@ -303,7 +302,7 @@ object AiStudioWebSessionR14DirectLiveEngine {
       emit('SCREEN_TURN_COMPLETE',{count:state.screenTurnCompletes,reason:'audio-idle',injects:state.screenHeartbeatsInjected});
       return;
     }
-    if(state.lastScreenHeartbeatAt>0&&now-state.lastScreenHeartbeatAt>=12000){
+    if(state.lastScreenHeartbeatAt>0&&now-state.lastScreenHeartbeatAt>=12000&&now-state.lastScreenAudioAt>=2200){
       state.screenTurnInFlight=false;state.lastScreenTurnStallLogAt=0;
       emit('SCREEN_TURN_COMPLETE',{count:state.screenTurnCompletes,reason:'timeout',injects:state.screenHeartbeatsInjected});
     }
@@ -311,7 +310,8 @@ object AiStudioWebSessionR14DirectLiveEngine {
   function consumeDomHeartbeat(){
     releaseScreenTurnIfIdle();
     if(!state.screenHeartbeatEnabled||!state.screenSetupComplete||!state.screenHeartbeatPending||state.screenTurnInFlight||!state.screenHeartbeatText)return '';
-    if(!state.interactionMode&&!(state.screenHeartbeatsInjected===0&&state.screenHeartbeatsQueued>=2))return '';
+    if(!state.interactionMode)return '';
+    if(state.lastScreenAudioAt&&Date.now()-state.lastScreenAudioAt<2200)return '';
     return state.screenHeartbeatText;
   }
   function markDomHeartbeatSent(via){
@@ -326,7 +326,7 @@ object AiStudioWebSessionR14DirectLiveEngine {
     state.screenHeartbeatPending=true;state.screenHeartbeatsQueued++;
     const now=Date.now();
     const inFlightAgeMs=state.screenTurnInFlight&&state.lastScreenHeartbeatAt?now-state.lastScreenHeartbeatAt:-1;
-    if(state.screenTurnInFlight&&inFlightAgeMs>=5000&&(state.lastScreenTurnStallLogAt===0||now-state.lastScreenTurnStallLogAt>=5000)){
+    if(state.screenTurnInFlight&&now-state.lastScreenAudioAt>=2200&&inFlightAgeMs>=5000&&(state.lastScreenTurnStallLogAt===0||now-state.lastScreenTurnStallLogAt>=5000)){
       state.lastScreenTurnStallLogAt=now;state.screenTurnStallWarnings++;
       emit('SCREEN_TURN_STALLED',{count:state.screenTurnStallWarnings,inFlightAgeMs:inFlightAgeMs,queued:state.screenHeartbeatsQueued,injects:state.screenHeartbeatsInjected,turnCompletes:state.screenTurnCompletes,http2xx:state.injectedHttp2xx,httpErrors:state.injectedHttpError,pending:state.screenHeartbeatPending});
     }

@@ -26,17 +26,11 @@ object AiStudioWebSessionR20ForensicDiagnostics {
     if(!active())return;
     try{const b=window.AIStudioWebSessionLab;if(b&&typeof b.onJsEvent==='function')b.onJsEvent(JSON.stringify({kind:'R19_FORENSIC_'+kind,payload:payload||{}}));}catch(_){}
   }
-  function secretName(name){return /authorization|cookie|set-cookie|x-goog-api-key|api[-_]?key|access[-_]?token|id[-_]?token|\x24httpheaders|^sid$|^gsessionid$/i.test(String(name||''));}
   function safeUrl(raw){
     try{
       const u=new URL(String(raw||''),location.href);
-      const params=[];
-      u.searchParams.forEach(function(v,k){
-        const rv=String(v||''),sensitive=secretName(k)||/authorization|sapisid|x-goog-api-key/i.test(rv);
-        params.push(encodeURIComponent(k)+'='+encodeURIComponent(sensitive?'<redacted>':rv.slice(0,80)));
-      });
-      return (u.origin+u.pathname+(params.length?'?'+params.join('&'):'')).slice(0,300);
-    }catch(_){return String(raw||'').slice(0,300);}
+      return (u.origin+u.pathname).slice(0,300);
+    }catch(_){return '';}
   }
   function relevant(raw){const s=String(raw||'').toLowerCase();return s.indexOf('bidigeneratecontent')>=0||s.indexOf('createinteractionbidistream')>=0||s.indexOf('webchannel')>=0||s.indexOf('generativelanguage')>=0;}
 

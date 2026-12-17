@@ -17,7 +17,7 @@ import kotlin.concurrent.thread
  * (Live Screen Description, Live Translate, Live Transcribe) plus Voice Preview:
  *  1. `AiStudioWaaWebViewHost`: ultra-thin hidden Chromium WebView on `aistudio.google.com`
  *     for public `x-goog-api-key` sniffing + official BotGuard/WAA VM proof signing.
- *  2. `AiStudioSessionAuthProvider`: `CookieManager` + 3-part `SAPISIDHASH` + `GetAiStudioBenefitTier`.
+ *  2. `AiStudioSessionAuthProvider`: `CookieManager` + fresh 3-part `SAPISIDHASH` + `GetAiStudioBenefitTier`.
  *  3. `AiStudioWebChannelTransport`: pure Kotlin/OkHttp Handshake + Forward POST + Backchannel.
  *  4. `AiStudioBidiJspbCodec`: sparse JSPB encoder/decoder for all 3 Live profiles.
  */
@@ -57,6 +57,7 @@ internal class AiStudioWebRealtimeClient(
     @Volatile private var transport: AiStudioWebChannelTransport? = null
     @Volatile private var connectStartedAtMs: Long = 0L
     @Volatile private var lastHeartbeatAtMs: Long = 0L
+    @Volatile private var modelTurnActivityAtMs: Long = 0L
     @Volatile private var latestResumptionToken: String? = null
 
     private val profile: AiStudioBidiJspbCodec.LiveProfile = when {
@@ -118,8 +119,8 @@ internal class AiStudioWebRealtimeClient(
             val sniffed = host.bootstrapConfig(timeoutMs = 22_000L)
             if (closed.get()) return
 
-            // 3. Build 3-part SAPISIDHASH Authorization header
-            val authHeader = AiStudioSessionAuthProvider.buildSapisidAuthorization(
+            // 3. Build 3-part SAPISIDHASH Authorization header (regenerated fresh on every request)
+            val initialAuthHeader = AiStudioSessionAuthProvider.buildSapisidAuthorization(
                 sapisid = cookieAudit.sapisid,
                 sapisid1p = cookieAudit.sapisid1p,
                 sapisid3p = cookieAudit.sapisid3p,
@@ -127,19 +128,20 @@ internal class AiStudioWebRealtimeClient(
             logger.log(
                 2,
                 TAG,
-                "AUTH_READY parts=${authHeader.split(' ').count { it.startsWith("SAPISID") }} " +
-                    "authLen=${authHeader.length} apiKey=${AiStudioSessionAuthProvider.maskKey(sniffed.apiKey)}",
+                "AUTH_READY parts=${initialAuthHeader.split(' ').count { it.startsWith("SAPISID") }} " +
+                    "authLen=${initialAuthHeader.length} apiKey=${AiStudioSessionAuthProvider.maskKey(sniffed.apiKey)}",
             )
 
-            // 4. Resolve account benefit tier (TIER1 for Pro, TIER2 for Ultra)
-            val tierClient = OkHttpClient.Builder()
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(10, TimeUnit.SECONDS)
+            // 4. Shared OkHttpClient for control-plane calls (BenefitTier + Waa/Create + BotGuard JS download)
+            val controlHttpClient = OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
                 .build()
+
             val resolvedTier = sniffed.g1Tier ?: AiStudioSessionAuthProvider.resolveBenefitTier(
-                httpClient = tierClient,
+                httpClient = controlHttpClient,
                 cookieHeader = cookieAudit.rawHeader,
-                authorizationHeader = authHeader,
+                authorizationHeader = initialAuthHeader,
                 apiKey = sniffed.apiKey,
                 authUser = sniffed.authUser,
                 visitId = sniffed.visitId,
@@ -149,7 +151,9 @@ internal class AiStudioWebRealtimeClient(
 
             val authSnapshot = AiStudioSessionAuthProvider.AuthSnapshot(
                 cookieHeader = cookieAudit.rawHeader,
-                authorizationHeader = authHeader,
+                sapisid = cookieAudit.sapisid,
+                sapisid1p = cookieAudit.sapisid1p,
+                sapisid3p = cookieAudit.sapisid3p,
                 apiKey = sniffed.apiKey,
                 authUser = sniffed.authUser,
                 visitId = sniffed.visitId,
@@ -157,11 +161,11 @@ internal class AiStudioWebRealtimeClient(
                 userAgent = sniffed.userAgent,
             )
 
-            // 5. Initialize WAA/BotGuard VM inside the hidden WebView
+            // 5. Initialize WAA/BotGuard VM (OkHttp challenge/JS fetch + WebView evaluateJavascript)
             if (closed.get()) return
             host.initWaaVm(
-                apiKey = authSnapshot.apiKey,
-                authorizationHeader = authSnapshot.authorizationHeader,
+                httpClient = controlHttpClient,
+                authSnapshot = authSnapshot,
                 timeoutMs = 22_000L,
             )
             if (closed.get()) return
@@ -176,7 +180,8 @@ internal class AiStudioWebRealtimeClient(
                         logger.log(
                             2,
                             TAG,
-                            "TRANSPORT_OPEN ms=$ms sid=${sid.take(10)}... gsession=${gsessionId.take(10)}...",
+                            "TRANSPORT_OPEN ms=$ms sid=${sid.take(10)}... " +
+                                "gsession=${if (gsessionId.isNotEmpty()) "${gsessionId.take(10)}..." else "<none>"}",
                         )
                         listener.onOpen()
                     }
@@ -347,7 +352,15 @@ internal class AiStudioWebRealtimeClient(
         host: AiStudioWaaWebViewHost,
     ) {
         val now = SystemClock.elapsedRealtime()
-        if (modelTurnInFlight.get()) return
+        if (modelTurnInFlight.get()) {
+            val idleMs = now - modelTurnActivityAtMs
+            if (modelTurnActivityAtMs > 0L && idleMs >= STALE_TURN_RESET_MS) {
+                logger.log(1, TAG, "SCREEN_HEARTBEAT_STALE_TURN_RESET idleMs=$idleMs")
+                modelTurnInFlight.set(false)
+            } else {
+                return
+            }
+        }
         if (now - lastHeartbeatAtMs < SCREEN_HEARTBEAT_MIN_INTERVAL_MS) return
         lastHeartbeatAtMs = now
         val hbSeq = heartbeatTx.incrementAndGet()
@@ -364,6 +377,7 @@ internal class AiStudioWebRealtimeClient(
             )
             if (res == GeminiLiveClient.SendResult.SENT) {
                 modelTurnInFlight.set(true)
+                modelTurnActivityAtMs = now
             }
             logger.log(2, TAG, "SCREEN_HEARTBEAT_TX seq=$hbSeq result=$res")
         }.onFailure { err ->
@@ -412,6 +426,7 @@ internal class AiStudioWebRealtimeClient(
             is AiStudioBidiJspbCodec.ServerEvent.ModelAudio -> {
                 responseServerEvents.incrementAndGet()
                 modelTurnInFlight.set(true)
+                modelTurnActivityAtMs = SystemClock.elapsedRealtime()
                 val pcm = runCatching { Base64.decode(event.base64Data, Base64.DEFAULT) }.getOrNull()
                 if (pcm != null && pcm.isNotEmpty()) {
                     val count = audioChunksRx.incrementAndGet()
@@ -431,6 +446,7 @@ internal class AiStudioWebRealtimeClient(
                 responseServerEvents.incrementAndGet()
                 if (!event.isThought && event.text.isNotEmpty()) {
                     modelTurnInFlight.set(true)
+                    modelTurnActivityAtMs = SystemClock.elapsedRealtime()
                     val count = modelTextEvents.incrementAndGet()
                     textDispatchEvents.incrementAndGet()
                     if (count <= 5L || count % 20L == 0L) {
@@ -443,6 +459,7 @@ internal class AiStudioWebRealtimeClient(
             is AiStudioBidiJspbCodec.ServerEvent.OutputTranscription -> {
                 responseServerEvents.incrementAndGet()
                 modelTurnInFlight.set(true)
+                modelTurnActivityAtMs = SystemClock.elapsedRealtime()
                 val count = outputTranscriptEvents.incrementAndGet()
                 textDispatchEvents.incrementAndGet()
                 if (count <= 5L || count % 20L == 0L) {
@@ -575,5 +592,6 @@ internal class AiStudioWebRealtimeClient(
         const val VERSION = "2026-12-17-direct-webchannel-bidi-v1"
         private const val TAG = "AiStudioDirectLive"
         private const val SCREEN_HEARTBEAT_MIN_INTERVAL_MS = 2_500L
+        private const val STALE_TURN_RESET_MS = 15_000L
     }
 }

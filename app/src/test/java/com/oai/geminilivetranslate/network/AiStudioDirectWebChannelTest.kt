@@ -7,6 +7,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Base64
 
 class AiStudioDirectWebChannelTest {
 
@@ -171,11 +172,52 @@ class AiStudioDirectWebChannelTest {
         assertTrue(auth.contains("SAPISID1PHASH 1700000000_"))
         assertTrue(auth.contains("SAPISID3PHASH 1700000000_"))
 
+        val snapshot = AiStudioSessionAuthProvider.AuthSnapshot(
+            cookieHeader = "SAPISID=s0",
+            sapisid = "s0",
+            sapisid1p = "s1",
+            sapisid3p = "s3",
+            apiKey = "AIzaSyTestKey123456",
+            authUser = "0",
+            visitId = "visit-1",
+            g1Tier = "TIER1",
+            userAgent = "Mozilla/5.0",
+        )
+        val freshAuth = snapshot.freshAuthorizationHeader()
+        assertTrue(freshAuth.contains("SAPISIDHASH "))
+        assertTrue(freshAuth.contains("SAPISID1PHASH "))
+        assertTrue(freshAuth.contains("SAPISID3PHASH "))
+
         assertEquals("TIER1", AiStudioSessionAuthProvider.parseBenefitTierResponse("[1]"))
         assertEquals("TIER2", AiStudioSessionAuthProvider.parseBenefitTierResponse("[2]"))
         assertNull(AiStudioSessionAuthProvider.parseBenefitTierResponse("[0]"))
         assertNull(AiStudioSessionAuthProvider.parseBenefitTierResponse("[]"))
         assertNotNull(AiStudioSessionAuthProvider.sha256LowerHex(""))
         assertEquals(64, AiStudioSessionAuthProvider.sha256LowerHex("").length)
+    }
+
+    @Test
+    fun decodesPlus97ObfuscatedWaaChallenge() {
+        val fakeProgram = "P".repeat(180)
+        val innerArray = JSONArray()
+            .put("meta")
+            .put(JSONArray().put("//www.google.com/js/bg/AbCdEf1234567890.js"))
+            .put(JSONArray())
+            .put("AbCdEf1234567890")
+            .put(fakeProgram)
+            .put("bgGlobalVm")
+        val plainBytes = innerArray.toString().toByteArray(Charsets.UTF_8)
+        val obfuscatedBytes = ByteArray(plainBytes.size) { i ->
+            ((plainBytes[i].toInt() - 97) and 0xFF).toByte()
+        }
+        val b64 = Base64.getEncoder().encodeToString(obfuscatedBytes)
+        val rawCreateResp = JSONArray().put("ok").put(b64).toString()
+
+        val decoded = AiStudioWaaWebViewHost.decodeWaaChallenge(rawCreateResp)
+        assertEquals("https://www.google.com/js/bg/AbCdEf1234567890.js", decoded.interpreterUrl)
+        assertEquals("AbCdEf1234567890", decoded.interpreterHash)
+        assertEquals(fakeProgram, decoded.program)
+        assertEquals("bgGlobalVm", decoded.globalName)
+        assertTrue(decoded.slotShape.contains("4:str(180)"))
     }
 }

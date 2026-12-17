@@ -11,8 +11,9 @@ import java.security.MessageDigest
 import java.util.UUID
 
 /**
- * Resolves AI Studio web authentication headers (`Cookie`, 3-part `SAPISIDHASH` Authorization,
- * `X-AIStudio-G1-Tier` via `GetAiStudioBenefitTier`) directly from Android's `CookieManager`.
+ * Resolves AI Studio web authentication headers (`Cookie`, fresh 3-part `SAPISIDHASH`
+ * Authorization, `X-AIStudio-G1-Tier` via `GetAiStudioBenefitTier`) directly from
+ * Android's `CookieManager`.
  */
 internal object AiStudioSessionAuthProvider {
     private const val TAG = "AiStudioAuth"
@@ -23,13 +24,25 @@ internal object AiStudioSessionAuthProvider {
 
     data class AuthSnapshot(
         val cookieHeader: String,
-        val authorizationHeader: String,
+        val sapisid: String?,
+        val sapisid1p: String?,
+        val sapisid3p: String?,
         val apiKey: String,
         val authUser: String,
         val visitId: String,
         val g1Tier: String?,
         val userAgent: String,
-    )
+    ) {
+        /**
+         * Generates a fresh 3-part `SAPISIDHASH` Authorization header with the current Unix
+         * timestamp so long-running sessions and backchannel reconnects never send stale auth.
+         */
+        fun freshAuthorizationHeader(): String = buildSapisidAuthorization(
+            sapisid = sapisid,
+            sapisid1p = sapisid1p,
+            sapisid3p = sapisid3p,
+        )
+    }
 
     data class CookieAudit(
         val rawHeader: String,

@@ -172,7 +172,7 @@ internal class AiStudioWebChannelTransport(
         sendQueue.clear()
         queuedWireBytes.set(0L)
 
-        if (graceful && sid.isNotEmpty() && gsessionId.isNotEmpty()) {
+        if (graceful && sid.isNotEmpty()) {
             val snapshot = auth
             if (snapshot != null) {
                 thread(name = "AiStudioWC-Terminate", isDaemon = true) {
@@ -234,11 +234,19 @@ internal class AiStudioWebChannelTransport(
             sid = parsedSid
             gsessionId = respGsession
             rid += 1L
+            if (gsessionId.isBlank()) {
+                logger.log(
+                    1,
+                    TAG,
+                    "HANDSHAKE_GSESSION_MISSING respHeaders=[${resp.headers.names().joinToString(",")}]",
+                )
+            }
             logger.log(
                 2,
                 TAG,
                 "HANDSHAKE_OK status=${resp.code} ms=$elapsed sid=${sid.take(10)}... " +
-                    "gsession=${gsessionId.take(10)}... nextRid=$rid bodyLen=${body.length}",
+                    "gsession=${if (gsessionId.isNotEmpty()) "${gsessionId.take(10)}..." else "<none>"} " +
+                    "nextRid=$rid bodyLen=${body.length}",
             )
         }
     }
@@ -278,9 +286,12 @@ internal class AiStudioWebChannelTransport(
         val localAid = currentAid
         val startedAt = SystemClock.elapsedRealtime()
 
-        val url = ENDPOINT_URL.toHttpUrl().newBuilder()
+        val urlBuilder = ENDPOINT_URL.toHttpUrl().newBuilder()
             .addQueryParameter("VER", "8")
-            .addQueryParameter("gsessionid", gsessionId)
+        if (gsessionId.isNotBlank()) {
+            urlBuilder.addQueryParameter("gsessionid", gsessionId)
+        }
+        val url = urlBuilder
             .addQueryParameter("SID", sid)
             .addQueryParameter("RID", localRid.toString())
             .addQueryParameter("AID", localAid.toString())
@@ -352,11 +363,14 @@ internal class AiStudioWebChannelTransport(
         while (!closed.get()) {
             val snapshot = auth ?: break
             val startedAt = SystemClock.elapsedRealtime()
-            val url = ENDPOINT_URL.toHttpUrl().newBuilder()
+            val urlBuilder = ENDPOINT_URL.toHttpUrl().newBuilder()
                 .addQueryParameter("VER", "8")
                 .addQueryParameter("RID", "rpc")
                 .addQueryParameter("SID", sid)
-                .addQueryParameter("gsessionid", gsessionId)
+            if (gsessionId.isNotBlank()) {
+                urlBuilder.addQueryParameter("gsessionid", gsessionId)
+            }
+            val url = urlBuilder
                 .addQueryParameter("AID", currentAid.toString())
                 .addQueryParameter("CI", "0")
                 .addQueryParameter("TYPE", "xmlhttp")
@@ -399,7 +413,7 @@ internal class AiStudioWebChannelTransport(
                     val body = resp.body ?: throw IOException("WEBCHANNEL_BACKCHANNEL_EMPTY_BODY")
                     val reader = InputStreamReader(body.byteStream(), Charsets.UTF_8)
                     val charBuf = CharArray(8192)
-                    var pendingText = ""
+                    val pendingBuf = StringBuilder(16_384)
 
                     while (!closed.get()) {
                         val read = reader.read(charBuf)
@@ -408,9 +422,12 @@ internal class AiStudioWebChannelTransport(
                             break
                         }
                         if (read == 0) continue
-                        pendingText += String(charBuf, 0, read)
-                        val parsed = AiStudioBidiJspbCodec.parseLengthPrefixedFrames(pendingText)
-                        pendingText = parsed.remaining
+                        pendingBuf.append(charBuf, 0, read)
+                        val parsed = AiStudioBidiJspbCodec.parseLengthPrefixedFrames(pendingBuf.toString())
+                        pendingBuf.setLength(0)
+                        if (parsed.remaining.isNotEmpty()) {
+                            pendingBuf.append(parsed.remaining)
+                        }
                         for (frameJson in parsed.frames) {
                             val chunkNum = backchannelChunksReceived.incrementAndGet()
                             processBackchannelFrame(chunkNum, frameJson)
@@ -503,9 +520,12 @@ internal class AiStudioWebChannelTransport(
     }
 
     private fun sendTerminate(authSnapshot: AiStudioSessionAuthProvider.AuthSnapshot) {
-        val url = ENDPOINT_URL.toHttpUrl().newBuilder()
+        val urlBuilder = ENDPOINT_URL.toHttpUrl().newBuilder()
             .addQueryParameter("VER", "8")
-            .addQueryParameter("gsessionid", gsessionId)
+        if (gsessionId.isNotBlank()) {
+            urlBuilder.addQueryParameter("gsessionid", gsessionId)
+        }
+        val url = urlBuilder
             .addQueryParameter("SID", sid)
             .addQueryParameter("RID", rid.toString())
             .addQueryParameter("AID", currentAid.toString())
@@ -528,7 +548,7 @@ internal class AiStudioWebChannelTransport(
         authSnapshot: AiStudioSessionAuthProvider.AuthSnapshot,
     ): Request.Builder {
         builder
-            .header("Authorization", authSnapshot.authorizationHeader)
+            .header("Authorization", authSnapshot.freshAuthorizationHeader())
             .header("Cookie", authSnapshot.cookieHeader)
             .header("Origin", AiStudioSessionAuthProvider.ORIGIN)
             .header("Referer", AiStudioSessionAuthProvider.REFERER)

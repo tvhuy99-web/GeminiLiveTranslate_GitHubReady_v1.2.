@@ -2832,8 +2832,9 @@ class TranslationService : LifecycleService() {
     }
 
     private fun updateError(message: String) {
-        logger.log(0, "UI", message)
-        _state.update { it.copy(status = message, lastError = message) }
+        val formatted = GeminiApiErrorClassifier.formatUserMessage(message, "Lỗi")
+        logger.log(0, "UI", formatted)
+        _state.update { it.copy(status = formatted, lastError = formatted) }
     }
 
     private fun updateState(block: (SessionUiState) -> SessionUiState) {

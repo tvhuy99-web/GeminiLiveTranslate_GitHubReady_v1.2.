@@ -807,7 +807,7 @@ internal class AiStudioWebRealtimeClient(
         val proactiveJs = if (screenDescription && proactiveVideo) "true" else "false"
         val heartbeatEnabledJs = if (screenDescription && !proactiveVideo && screenDescriptionModel != GeminiLiveDuplexScreenClient.MODEL) "true" else "false"
         val directScreenCall = if (screenDescription) {
-            "(window.__AIS_LIVE_DIRECT_ENGINE__&&typeof window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat==='function'?window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat($heartbeatEnabledJs,$screenHeartbeat):({ok:false,error:'r14-screen-heartbeat-not-installed'}))"
+            "(window.__AIS_LIVE_DIRECT_ENGINE__&&typeof window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat==='function'?window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat($heartbeatEnabledJs,$screenHeartbeat,$requestedVoice,$requestedPrompt):({ok:false,error:'r14-screen-heartbeat-not-installed'}))"
         } else {
             "null"
         }
@@ -1162,6 +1162,7 @@ internal class AiStudioWebRealtimeClient(
                 kind == "R14_INTERACTION_REQ_SHAPE" ||
                     kind == "R14_INTERACTION_STREAM_CHUNK" ||
                     kind == "R14_INTERACTION_TEXT_CHUNK" ||
+                    kind == "R14_STREAM_VOICE_OVERRIDDEN" ||
                     kind == "R14_STREAM_HEARTBEAT_INJECTED" ||
                     kind == "R14_STREAM_FETCH_STATUS" ||
                     kind == "R14_SCREEN_HEARTBEAT_DOM_SENT" ->

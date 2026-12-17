@@ -57,7 +57,11 @@ object AiStudioWebSessionR14DirectLiveEngine {
     interactionStreamChunksLogged:0,
     interactionTextChunksLogged:0,
     interactionStreamWrapped:false,
-    streamHeartbeatsInjected:0
+    streamHeartbeatsInjected:0,
+    screenVoiceName:'',
+    screenSystemPrompt:'',
+    streamSystemPromptSent:false,
+    streamVoiceOverridden:false
   };
 
   function bridge(kind,payload){
@@ -176,6 +180,38 @@ object AiStudioWebSessionR14DirectLiveEngine {
             }
             const hasSetup=txt.indexOf('models%2F')>=0||txt.indexOf('models/')>=0;
             const hasVideo=txt.indexOf('image%2Fjpeg')>=0||txt.indexOf('image/jpeg')>=0;
+            if(hasSetup&&state.screenVoiceName&&txt.indexOf('req0___data__=')>=0&&(!isBytes||encoder)){
+              try{
+                const parts=txt.split('&');
+                for(let j=0;j<parts.length;j++){
+                  const seg=parts[j];
+                  if(seg.indexOf('req0___data__=')===0){
+                    const rawVal=seg.slice('req0___data__='.length);
+                    const decoded=decodeURIComponent(rawVal.replace(/\+/g,'%20'));
+                    const arr=JSON.parse(decoded);
+                    if(Array.isArray(arr)&&Array.isArray(arr[0])&&arr[0].length>=3&&typeof arr[0][0]==='string'&&arr[0][0].indexOf('models/')===0){
+                      const prevVoice=String(arr[0][2]||'');
+                      if(prevVoice!==state.screenVoiceName){
+                        arr[0][2]=state.screenVoiceName;
+                        parts[j]='req0___data__='+encodeURIComponent(JSON.stringify(arr));
+                        const rebuilt=parts.join('&');
+                        outChunk=isBytes?encoder.encode(rebuilt):rebuilt;
+                        txt=rebuilt;
+                        bytes=isBytes?outChunk.byteLength:outChunk.length;
+                        state.streamVoiceOverridden=true;
+                        emit('STREAM_VOICE_OVERRIDDEN',{from:prevVoice,to:state.screenVoiceName,model:arr[0][0],bytesAfter:bytes});
+                      }else{
+                        emit('STREAM_VOICE_OVERRIDDEN',{from:prevVoice,to:state.screenVoiceName,model:arr[0][0],unchanged:true});
+                      }
+                    }
+                    break;
+                  }
+                }
+              }catch(e){
+                state.screenHeartbeatProtocolErrors++;
+                emit('SCREEN_HEARTBEAT_PROTOCOL_ERROR',{count:state.screenHeartbeatProtocolErrors,name:String(e&&e.name||'Error'),message:String(e&&e.message||'').slice(0,240),via:'voice-override'});
+              }
+            }
             if(state.interactionStreamChunksLogged<4||hasSetup||(hasVideo&&state.interactionStreamChunksLogged<7)){
               state.interactionStreamChunksLogged++;
               const n=state.interactionStreamChunksLogged;
@@ -197,15 +233,18 @@ object AiStudioWebSessionR14DirectLiveEngine {
                     }
                   }
                   if(partIdx>=0){
-                    parts[partIdx]='req'+slot+'___data__='+encodeURIComponent(JSON.stringify([null,null,state.screenHeartbeatText]));
+                    const seedPrompt=!state.streamSystemPromptSent&&!!state.screenSystemPrompt;
+                    const payloadText=seedPrompt?('[HƯỚNG DẪN HỆ THỐNG]\n'+state.screenSystemPrompt+'\n\n[NHỊP QUAN SÁT]\n'+state.screenHeartbeatText):state.screenHeartbeatText;
+                    parts[partIdx]='req'+slot+'___data__='+encodeURIComponent(JSON.stringify([null,null,payloadText]));
                     const rebuilt=parts.join('&');
                     outChunk=isBytes?encoder.encode(rebuilt):rebuilt;
+                    if(seedPrompt)state.streamSystemPromptSent=true;
                     state.screenHeartbeatPending=false;
                     state.screenTurnInFlight=true;
                     state.lastScreenHeartbeatAt=Date.now();
                     state.screenHeartbeatsInjected++;
                     state.streamHeartbeatsInjected++;
-                    emit('STREAM_HEARTBEAT_INJECTED',{count:state.streamHeartbeatsInjected,reqIndex:slot,batchCount:cnt,ofs:ofs,textChars:state.screenHeartbeatText.length,bytesBefore:bytes,bytesAfter:isBytes?outChunk.byteLength:outChunk.length,enc:'uri'});
+                    emit('STREAM_HEARTBEAT_INJECTED',{count:state.streamHeartbeatsInjected,reqIndex:slot,batchCount:cnt,ofs:ofs,textChars:payloadText.length,promptSeeded:seedPrompt,bytesBefore:bytes,bytesAfter:isBytes?outChunk.byteLength:outChunk.length,enc:'uri'});
                   }
                 }catch(e){
                   state.screenHeartbeatProtocolErrors++;
@@ -378,11 +417,16 @@ object AiStudioWebSessionR14DirectLiveEngine {
     return {ok:true,accepted:accepted,rejected:rejected,dropped:dropped,queueDepth:state.queue.length,armed:state.armed};
   }
   function enqueueVideo(frame){const s=String(frame||'');if(!validVideo(s)){state.videoDropped++;emit('VIDEO_QUEUE',{accepted:0,rejected:1,videoDropped:state.videoDropped});return {ok:false,accepted:0,rejected:1,videoPending:!!state.latestVideo};}if(state.latestVideo)state.videoDropped++;state.latestVideo=s;state.videoEnqueued++;emit('VIDEO_QUEUE',{accepted:1,videoPending:true,videoEnqueued:state.videoEnqueued,videoDropped:state.videoDropped});return {ok:true,accepted:1,rejected:0,videoPending:true,videoEnqueued:state.videoEnqueued,videoDropped:state.videoDropped};}
-  function configureScreenHeartbeat(enabled,text){
-    state.screenHeartbeatEnabled=enabled===true;state.screenHeartbeatText=state.screenHeartbeatEnabled?String(text||'').trim().slice(0,4000):'';
+  function configureScreenHeartbeat(enabled,text,voiceName,systemPrompt){
+    state.screenHeartbeatEnabled=enabled===true;
+    state.screenHeartbeatText=state.screenHeartbeatEnabled?String(text||'').trim().slice(0,4000):'';
+    state.screenVoiceName=String(voiceName||'').trim().slice(0,64);
+    state.screenSystemPrompt=state.screenHeartbeatEnabled?String(systemPrompt||'').trim().slice(0,12000):'';
+    state.streamSystemPromptSent=false;
+    state.streamVoiceOverridden=false;
     state.screenSetupComplete=false;
     if(!state.screenHeartbeatEnabled){state.screenHeartbeatPending=false;state.screenTurnInFlight=false;}
-    emit('SCREEN_HEARTBEAT_CONFIG',{enabled:state.screenHeartbeatEnabled,setupComplete:false,textChars:state.screenHeartbeatText.length,realtimeTextField:5});
+    emit('SCREEN_HEARTBEAT_CONFIG',{enabled:state.screenHeartbeatEnabled,setupComplete:false,textChars:state.screenHeartbeatText.length,voiceName:state.screenVoiceName,promptChars:state.screenSystemPrompt.length,realtimeTextField:5});
     return describe();
   }
   function markScreenSetupComplete(){
@@ -445,7 +489,7 @@ object AiStudioWebSessionR14DirectLiveEngine {
   }
   function arm(enabled){state.armed=enabled!==false;emit('ARM',{armed:state.armed,queueDepth:state.queue.length,templateObserved:state.templateObserved});return describe();}
   function clearQueue(){const n=state.queue.length;state.queue.length=0;emit('QUEUE_CLEARED',{cleared:n});return describe();}
-  function reset(){state.queue.length=0;state.latestVideo='';state.videoEnqueued=0;state.videoReplaced=0;state.videoDropped=0;state.armed=false;state.carrierRequests=0;state.carrierFrames=0;state.replacedFrames=0;state.rejectedFrames=0;state.droppedFrames=0;state.injectedRequests=0;state.injectedHttp2xx=0;state.injectedHttpError=0;state.injectedZeroStatusEnd=0;state.templateObserved=false;state.templateMime='';state.templatePayloadChars=0;state.lastCarrierAt=0;state.lastReplaceAt=0;state.lastStatus=0;state.screenHeartbeatEnabled=false;state.screenSetupComplete=false;state.screenHeartbeatText='';state.screenHeartbeatPending=false;state.screenTurnInFlight=false;state.screenHeartbeatsQueued=0;state.screenHeartbeatsInjected=0;state.screenAudioStreamEndsInjected=0;state.screenHeartbeatAudioCleared=0;state.screenHeartbeatProtocolErrors=0;state.screenTurnStallWarnings=0;state.lastScreenTurnStallLogAt=0;state.screenTurnCompletes=0;state.lastScreenHeartbeatAt=0;state.lastScreenAudioAt=0;state.interactionMode=false;state.domHeartbeatsSent=0;state.interactionReqShapesLogged=0;state.interactionStreamChunksLogged=0;state.interactionTextChunksLogged=0;state.interactionStreamWrapped=false;state.streamHeartbeatsInjected=0;emit('RESET',{version:VERSION});return describe();}
+  function reset(){state.queue.length=0;state.latestVideo='';state.videoEnqueued=0;state.videoReplaced=0;state.videoDropped=0;state.armed=false;state.carrierRequests=0;state.carrierFrames=0;state.replacedFrames=0;state.rejectedFrames=0;state.droppedFrames=0;state.injectedRequests=0;state.injectedHttp2xx=0;state.injectedHttpError=0;state.injectedZeroStatusEnd=0;state.templateObserved=false;state.templateMime='';state.templatePayloadChars=0;state.lastCarrierAt=0;state.lastReplaceAt=0;state.lastStatus=0;state.screenHeartbeatEnabled=false;state.screenSetupComplete=false;state.screenHeartbeatText='';state.screenHeartbeatPending=false;state.screenTurnInFlight=false;state.screenHeartbeatsQueued=0;state.screenHeartbeatsInjected=0;state.screenAudioStreamEndsInjected=0;state.screenHeartbeatAudioCleared=0;state.screenHeartbeatProtocolErrors=0;state.screenTurnStallWarnings=0;state.lastScreenTurnStallLogAt=0;state.screenTurnCompletes=0;state.lastScreenHeartbeatAt=0;state.lastScreenAudioAt=0;state.interactionMode=false;state.domHeartbeatsSent=0;state.interactionReqShapesLogged=0;state.interactionStreamChunksLogged=0;state.interactionTextChunksLogged=0;state.interactionStreamWrapped=false;state.streamHeartbeatsInjected=0;state.screenVoiceName='';state.screenSystemPrompt='';state.streamSystemPromptSent=false;state.streamVoiceOverridden=false;emit('RESET',{version:VERSION});return describe();}
 
   try{
     const X=window.XMLHttpRequest;

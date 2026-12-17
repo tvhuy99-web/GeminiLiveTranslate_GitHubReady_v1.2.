@@ -872,23 +872,52 @@ internal class AiStudioWaaWebViewHost(
       if(!vm||typeof vm.a!=='function'){
         throw new Error('WAA_VM_GLOBAL_MISSING name='+globalName+' type='+typeof vm);
       }
-      let asyncFn=null;
-      const setupCb=function(aFn){
-        asyncFn=aFn;
-      };
-      await vm.a(
-        program,
-        setupCb,
-        true,
-        undefined,
-        function(){},
-        [[],[]],
-        undefined,
-        false,
-        undefined
-      );
+      const asyncFn=await new Promise(function(resolve,reject){
+        let settled=false;
+        const timer=setTimeout(function(){
+          if(!settled){
+            settled=true;
+            reject(new Error('WAA_ASYNC_SNAPSHOT_FN_TIMEOUT'));
+          }
+        },15000);
+        const setupCb=function(aFn){
+          if(!settled){
+            settled=true;
+            clearTimeout(timer);
+            resolve(aFn);
+          }
+        };
+        try{
+          const ret=vm.a(
+            program,
+            setupCb,
+            true,
+            undefined,
+            function(){},
+            [[],[]],
+            undefined,
+            false,
+            undefined
+          );
+          if(ret&&typeof ret.catch==='function'){
+            ret.catch(function(err){
+              if(!settled){
+                settled=true;
+                clearTimeout(timer);
+                reject(err);
+              }
+            });
+          }
+        }catch(err){
+          if(!settled){
+            settled=true;
+            clearTimeout(timer);
+            reject(err);
+          }
+        }
+      });
       if(typeof asyncFn!=='function'){
-        throw new Error('WAA_ASYNC_SNAPSHOT_FN_MISSING');
+        throw new Error('WAA_ASYNC_SNAPSHOT_FN_INVALID type='+typeof asyncFn);
       }
       state.asyncSnapshotFn=asyncFn;
       state.vmHash=hash||'';

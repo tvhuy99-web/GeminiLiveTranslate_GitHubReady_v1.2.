@@ -73,7 +73,9 @@ internal class GeminiLiveDuplexScreenClient(
     private val keepaliveChunks = AtomicLong(0L)
     private val lastFrameSentAtMs = AtomicLong(0L)
     private val lastAudioSentAtMs = AtomicLong(0L)
+    private val nextKeepaliveDeadlineMs = AtomicLong(0L)
     private val firstMessageLogged = AtomicBoolean(false)
+    private val audioStartLogged = AtomicBoolean(false)
     private val unknownEventLogs = AtomicLong(0L)
     private val activeWebSocket = AtomicReference<WebSocket?>(null)
     private val interactionIdRef = AtomicReference<String?>(null)
@@ -151,6 +153,7 @@ internal class GeminiLiveDuplexScreenClient(
         if (explicitlyClosed.get()) return
         val generation = generationSeq.incrementAndGet()
         firstMessageLogged.set(false)
+        audioStartLogged.set(false)
         unknownEventLogs.set(0L)
         val request = Request.Builder()
             .url(ENDPOINT_URL)
@@ -287,6 +290,12 @@ internal class GeminiLiveDuplexScreenClient(
                 flushLatestFrameIfDue()
             }
 
+            "output.audio.start" -> {
+                if (audioStartLogged.compareAndSet(false, true)) {
+                    logger.log(2, TAG, "DUPLEX_AUDIO_START mime=${json.optString("mime_type").ifBlank { "default" }}")
+                }
+            }
+
             "output.audio.append" -> {
                 val data = json.optString("data")
                 if (data.isNotBlank()) {
@@ -297,6 +306,12 @@ internal class GeminiLiveDuplexScreenClient(
                     }
                 }
             }
+
+            "output.audio.stop" -> {
+                listener.onTurnComplete()
+            }
+
+            "step.start", "step.delta", "step.stop" -> Unit
 
             "output.transcript.start" -> {
                 val transcriptId = json.optString("transcript_id")
@@ -336,12 +351,17 @@ internal class GeminiLiveDuplexScreenClient(
 
             "interaction.status_update" -> {
                 val status = json.optString("status")
-                if (status == "idle") {
-                    listener.onTurnComplete()
+                when (status) {
+                    "idle" -> listener.onTurnComplete()
+                    "failed", "cancelled", "canceled", "completed" -> {
+                        stopLoops()
+                        logger.log(2, TAG, "DUPLEX_STATUS_TERMINAL status=$status audioChunks=${audioChunks.get()} frames=${sentFrames.get()}")
+                        deliverClosed(status)
+                    }
                 }
             }
 
-            "interaction.completed", "interaction.cancelled" -> {
+            "interaction.completed", "interaction.cancelled", "interaction.canceled" -> {
                 stopLoops()
                 val eventType = json.optString("event_type")
                 logger.log(2, TAG, "DUPLEX_TERMINAL event=$eventType audioChunks=${audioChunks.get()} frames=${sentFrames.get()}")
@@ -415,18 +435,26 @@ internal class GeminiLiveDuplexScreenClient(
         keepaliveFuture = null
         frameFlushFuture?.cancel(false)
         frameFlushFuture = null
+        nextKeepaliveDeadlineMs.set(0L)
     }
 
     private fun sendSilenceKeepalive() {
         if (explicitlyClosed.get() || !setupComplete.get()) return
         val ws = activeWebSocket.get() ?: return
         if (ws.queueSize() > maxQueuedWireBytes) return
-        if (SystemClock.elapsedRealtime() - lastAudioSentAtMs.get() < KEEPALIVE_INTERVAL_MS) return
-        val ok = ws.send(SILENCE_KEEPALIVE_JSON)
+        val now = SystemClock.elapsedRealtime()
+        val deadline = nextKeepaliveDeadlineMs.get().let { if (it <= 0L) now else it }
+        val blocks = (((now - deadline).coerceAtLeast(0L) / KEEPALIVE_INTERVAL_MS) + 1L)
+            .coerceAtMost(SILENCE_KEEPALIVE_JSONS.size.toLong())
+            .toInt()
+        val nextDeadline = deadline + blocks * KEEPALIVE_INTERVAL_MS
+        nextKeepaliveDeadlineMs.set(if (nextDeadline <= now) now + KEEPALIVE_INTERVAL_MS else nextDeadline)
+        if (now - lastAudioSentAtMs.get() < REAL_AUDIO_GRACE_MS) return
+        val ok = ws.send(SILENCE_KEEPALIVE_JSONS[blocks - 1])
         if (ok) {
             val count = keepaliveChunks.incrementAndGet()
-            if (count == 1L || count % 150L == 0L) {
-                logger.log(3, TAG, "DUPLEX_KEEPALIVE chunks=$count framesSent=${sentFrames.get()} audioChunks=${audioChunks.get()}")
+            if (count == 1L || count % 300L == 0L) {
+                logger.log(3, TAG, "DUPLEX_KEEPALIVE chunks=$count blocks=$blocks framesSent=${sentFrames.get()} audioChunks=${audioChunks.get()}")
             }
         }
     }
@@ -473,15 +501,20 @@ internal class GeminiLiveDuplexScreenClient(
         private const val DEFAULT_VOICE_LANGUAGE = "en-US"
         private const val DEFAULT_THINKING_LEVEL = "medium"
         private const val DEFAULT_MAX_QUEUED_WIRE_BYTES = 512L * 1024L
-        private const val KEEPALIVE_INTERVAL_MS = 200L
+        // Full-duplex model clock is driven 1:1 by input audio duration:
+        // send 100 ms (3,200 bytes @ 16 kHz mono PCM16) every 100 ms with drift catch-up.
+        private const val KEEPALIVE_INTERVAL_MS = 100L
+        private const val REAL_AUDIO_GRACE_MS = 250L
         private const val VIDEO_MIN_INTERVAL_MS = 1_000L
+        private const val SILENCE_BLOCK_BYTES = 3_200
 
-        // 100 ms of 16 kHz, 16-bit signed little-endian mono PCM silence (3,200 zero bytes).
-        private val SILENCE_PCM_B64: String = Base64.getEncoder().encodeToString(ByteArray(3_200))
-        private val SILENCE_KEEPALIVE_JSON: String = JSONObject()
-            .put("event_type", "input.audio.append")
-            .put("data", SILENCE_PCM_B64)
-            .toString()
+        private val SILENCE_KEEPALIVE_JSONS: List<String> = List(4) { index ->
+            val pcmB64 = Base64.getEncoder().encodeToString(ByteArray(SILENCE_BLOCK_BYTES * (index + 1)))
+            JSONObject()
+                .put("event_type", "input.audio.append")
+                .put("data", pcmB64)
+                .toString()
+        }
 
         internal fun createInteractionMessage(
             outputLanguage: String,

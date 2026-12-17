@@ -5,6 +5,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.PlaybackParams
 import android.os.Build
+import android.os.Process
 import android.os.SystemClock
 import com.oai.geminilivetranslate.core.SessionLogger
 import kotlinx.coroutines.CancellationException
@@ -33,6 +34,7 @@ class StreamingPcmPlayer(
     private val usage: Int = AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY,
     private val logger: SessionLogger? = null,
     private val diagnosticName: String = "PcmPlayer",
+    private val burstPrimingBytes: Int = 0,
 ) {
     data class PlaybackStats(
         val droppedChunks: Long,
@@ -293,6 +295,11 @@ class StreamingPcmPlayer(
     }
 
     private suspend fun runStandardWorker() {
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
+        if (burstPrimingBytes > 0) {
+            runBurstPrimedWorker()
+            return
+        }
         val prebuffer = ArrayList<ByteArray>()
         val first = receiveNextChunk() ?: return
         prebuffer.add(first)
@@ -305,6 +312,53 @@ class StreamingPcmPlayer(
             val data = receiveNextChunk() ?: break
             writeBlocking(data)
         }
+    }
+
+    private suspend fun runBurstPrimedWorker() {
+        var carryByte: Byte? = null
+        var lastWriteAt = 0L
+        while (scope.isActive) {
+            val first = receiveNextChunk() ?: break
+            val now = SystemClock.elapsedRealtime()
+            val needsPrime = lastWriteAt == 0L || (now - lastWriteAt) >= BURST_IDLE_REPRIME_MS
+            if (!needsPrime) {
+                carryByte = writeAligned(first, carryByte)
+                lastWriteAt = SystemClock.elapsedRealtime()
+                continue
+            }
+            val burst = ArrayList<ByteArray>()
+            burst.add(first)
+            var totalBytes = first.size + (if (carryByte != null) 1 else 0)
+            val primeDeadline = now + BURST_PRIMING_MAX_WAIT_MS
+            while (scope.isActive && totalBytes < burstPrimingBytes) {
+                val remaining = primeDeadline - SystemClock.elapsedRealtime()
+                if (remaining <= 0L) break
+                val next = withTimeoutOrNull(remaining) { receiveNextChunk() } ?: break
+                burst.add(next)
+                totalBytes += next.size
+            }
+            for (chunk in burst) {
+                carryByte = writeAligned(chunk, carryByte)
+            }
+            lastWriteAt = SystemClock.elapsedRealtime()
+        }
+    }
+
+    private fun writeAligned(chunk: ByteArray, carry: Byte?): Byte? {
+        if (chunk.isEmpty()) return carry
+        val combined = if (carry != null) {
+            ByteArray(chunk.size + 1).also {
+                it[0] = carry
+                chunk.copyInto(it, destinationOffset = 1)
+            }
+        } else {
+            chunk
+        }
+        val evenLen = combined.size and -2
+        if (evenLen > 0) {
+            writeBlocking(if (evenLen == combined.size) combined else combined.copyOf(evenLen))
+        }
+        return if (combined.size % 2 == 1) combined[combined.size - 1] else null
     }
 
     private suspend fun runOriginalDeadlineWorker() {
@@ -435,5 +489,7 @@ class StreamingPcmPlayer(
     companion object {
         private const val MAX_PAUSED_BACKLOG_BYTES = 16L * 1024L * 1024L
         private const val DEADLINE_POLL_MS = 20L
+        private const val BURST_IDLE_REPRIME_MS = 250L
+        private const val BURST_PRIMING_MAX_WAIT_MS = 220L
     }
 }

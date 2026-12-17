@@ -159,10 +159,11 @@ class LiveVideoDescriptionService : Service() {
         val player = StreamingPcmPlayer(
             sampleRate = 24_000,
             bufferBytes = settings.translatedBufferBytes,
-            queueCapacity = settings.translatedQueueMax,
+            queueCapacity = maxOf(settings.translatedQueueMax, 128),
             initialJitterChunks = if (settings.qualityMode) settings.outputJitterTarget else 1,
             logger = logger,
             diagnosticName = "TranslatedPlayer-${settings.aiAudioStreamType}",
+            burstPrimingBytes = 9_600,
         )
         runCatching {
             player.setVolume(settings.translatedVolume)

@@ -49,7 +49,7 @@ internal object AiStudioBidiJspbCodec {
         data object Interrupted : ServerEvent()
         data class GoAway(val timeLeftSeconds: Long?, val raw: String) : ServerEvent()
         data class SessionResumption(val token: String?, val resumable: Boolean) : ServerEvent()
-        data class RpcError(val code: Int, val message: String, val httpStatus: Int) : ServerEvent()
+        data class RpcError(val code: Int, val message: String, val httpStatus: Int, val rawJson: String = "") : ServerEvent()
         data class Control(val kind: String) : ServerEvent()
         data class Unknown(val summary: String) : ServerEvent()
     }
@@ -515,15 +515,70 @@ internal object AiStudioBidiJspbCodec {
 
     private fun decodeStatusObject(obj: JSONObject): ServerEvent.RpcError? {
         val sm = obj.optJSONObject("__sm__") ?: return null
-        val status = sm.optJSONArray("status") ?: return null
-        // status shape: [[[code, message]]] or [[code, message]] or [code, message]
-        var cursor: JSONArray = status
-        while (cursor.length() > 0 && cursor.opt(0) is JSONArray) {
-            cursor = cursor.optJSONArray(0) ?: break
+        val rawJson = obj.toString().take(600)
+        val statusNode = sm.opt("status") ?: sm.opt("error") ?: return null
+        val extracted = extractRpcStatus(statusNode)
+        val code = extracted?.first ?: -1
+        val message = extracted?.second?.ifBlank { "Unknown WebChannel RPC status" }
+            ?: "Unknown WebChannel RPC status"
+        return ServerEvent.RpcError(code, message, mapRpcCodeToHttp(code), rawJson)
+    }
+
+    private fun extractRpcStatus(node: Any?, depth: Int = 0): Pair<Int, String>? {
+        if (node == null || node === JSONObject.NULL || depth > 8) return null
+        when (node) {
+            is String -> {
+                val trimmed = node.trim()
+                if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+                    val parsed = runCatching {
+                        if (trimmed.startsWith("[")) JSONArray(normalizeSparseJson(trimmed))
+                        else JSONObject(normalizeSparseJson(trimmed))
+                    }.getOrNull()
+                    if (parsed != null) return extractRpcStatus(parsed, depth + 1)
+                }
+                return null
+            }
+            is JSONObject -> {
+                val codeVal = when {
+                    node.has("code") && !node.isNull("code") -> node.optInt("code", -1)
+                    node.has("1") && !node.isNull("1") -> node.optInt("1", -1)
+                    else -> -1
+                }
+                val msgVal = when {
+                    node.has("message") && !node.isNull("message") -> node.optString("message", "")
+                    node.has("2") && !node.isNull("2") -> node.optString("2", "")
+                    else -> ""
+                }
+                if (codeVal >= 0 || msgVal.isNotBlank()) {
+                    return Pair(codeVal, msgVal)
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val nested = extractRpcStatus(node.opt(k), depth + 1)
+                    if (nested != null) return nested
+                }
+                return null
+            }
+            is JSONArray -> {
+                if (node.length() == 0) return null
+                val first = node.opt(0)
+                if (first is Number) {
+                    val msg = if (node.length() > 1 && !node.isNull(1)) node.optString(1, "") else ""
+                    return Pair(first.toInt(), msg)
+                }
+                if (first is String && first.trim().toIntOrNull() != null && node.length() >= 2) {
+                    val msg = if (!node.isNull(1)) node.optString(1, "") else ""
+                    return Pair(first.trim().toInt(), msg)
+                }
+                for (i in 0 until node.length()) {
+                    val nested = extractRpcStatus(node.opt(i), depth + 1)
+                    if (nested != null) return nested
+                }
+                return null
+            }
+            else -> return null
         }
-        val code = cursor.optInt(0, -1)
-        val message = cursor.optString(1, "Unknown WebChannel RPC status")
-        return ServerEvent.RpcError(code, message, mapRpcCodeToHttp(code))
     }
 
     private fun decodeBusinessMessage(msg: JSONArray): List<ServerEvent> {

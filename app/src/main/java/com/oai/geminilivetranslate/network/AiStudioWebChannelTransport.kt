@@ -470,6 +470,9 @@ internal class AiStudioWebChannelTransport(
     }
 
     private fun processBackchannelFrame(chunkNum: Long, frameJson: String) {
+        if (chunkNum <= 5L) {
+            logger.log(2, TAG, "BACKCHANNEL_RAW_FRAME chunk=#$chunkNum len=${frameJson.length} body=${frameJson.take(600)}")
+        }
         val envelopes = AiStudioBidiJspbCodec.decodeBackchannelFrame(frameJson)
         if (envelopes.isEmpty()) {
             logger.log(3, TAG, "BACKCHANNEL_EMPTY_FRAME chunk=#$chunkNum raw=${frameJson.take(160)}")
@@ -483,15 +486,17 @@ internal class AiStudioWebChannelTransport(
             for (event in env.events) {
                 when (event) {
                     is AiStudioBidiJspbCodec.ServerEvent.RpcError -> {
+                        val rawDetail = event.rawJson.ifBlank { env.rawSnippet }.take(600)
                         logger.log(
                             0,
                             TAG,
                             "SERVER_RPC_ERROR aid=${env.serverAid} code=${event.code} http=${event.httpStatus} " +
-                                "msg=${event.message}",
+                                "msg=${event.message} raw=$rawDetail",
                         )
                         listener.onServerEvent(event)
+                        val suffix = if (event.code < 0 && rawDetail.isNotBlank()) " raw=${rawDetail.take(240)}" else ""
                         emitErrorOnce(
-                            IOException("AI_STUDIO_RPC_${event.code}(HTTP_${event.httpStatus}): ${event.message}"),
+                            IOException("AI_STUDIO_RPC_${event.code}(HTTP_${event.httpStatus}): ${event.message}$suffix"),
                         )
                         close(graceful = false, reason = "rpc-error-${event.code}")
                         return

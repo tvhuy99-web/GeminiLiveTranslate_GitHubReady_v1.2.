@@ -162,6 +162,21 @@ class AiStudioDirectWebChannelTest {
         assertEquals(7, errEvent.code)
         assertEquals(403, errEvent.httpStatus)
         assertTrue(errEvent.message.contains("permission"))
+        assertTrue(errEvent.rawJson.contains("__sm__"))
+
+        val strWrappedErr = """[[1,{"__sm__":{"status":["[3,\"Invalid argument\"]"]}}]]"""
+        val strErrEvent = AiStudioBidiJspbCodec.decodeBackchannelFrame(strWrappedErr).single().events.single()
+            as AiStudioBidiJspbCodec.ServerEvent.RpcError
+        assertEquals(3, strErrEvent.code)
+        assertEquals(400, strErrEvent.httpStatus)
+        assertTrue(strErrEvent.message.contains("Invalid argument"))
+
+        val objWrappedErr = """[[1,{"__sm__":{"status":[{"code":16,"message":"Unauthenticated"}]}}]]"""
+        val objErrEvent = AiStudioBidiJspbCodec.decodeBackchannelFrame(objWrappedErr).single().events.single()
+            as AiStudioBidiJspbCodec.ServerEvent.RpcError
+        assertEquals(16, objErrEvent.code)
+        assertEquals(401, objErrEvent.httpStatus)
+        assertTrue(objErrEvent.message.contains("Unauthenticated"))
     }
 
     @Test

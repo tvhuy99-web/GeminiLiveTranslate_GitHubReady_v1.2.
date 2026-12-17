@@ -223,6 +223,12 @@ internal class AiStudioWebRealtimeClient(
                     "setupJsonLen=${setupArray.toString().length}",
             )
             val setupProof = host.sign(bindingPrompt)
+            logger.log(
+                2,
+                TAG,
+                "SETUP_SIGNED proofLen=${setupProof.length} proofPrefix=${setupProof.take(24)} " +
+                    "setupHead=${setupArray.toString().take(320)}",
+            )
             val setupWire = AiStudioBidiJspbCodec.encodeSetupWire(setupArray, setupProof)
             val enqueueRes = wc.enqueue(
                 kind = AiStudioWebChannelTransport.FrameKind.SETUP,

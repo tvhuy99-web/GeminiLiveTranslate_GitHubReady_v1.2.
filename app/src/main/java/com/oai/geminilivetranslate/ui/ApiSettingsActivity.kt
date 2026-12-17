@@ -97,7 +97,7 @@ class ApiSettingsActivity : AppCompatActivity() {
         logger.log(
             2,
             "ApiSettings",
-            "Mở Thiết lập API connectionMode=${AiConnectionModeStore(this).load()} models={${AiFunctionModelCatalog.summary(store.load().geminiModel)}}",
+            "Mở Thiết lập API connectionMode=${AiConnectionModeStore(this).load()} models={${AiFunctionModelCatalog.summary(store.load())}}",
         )
     }
 

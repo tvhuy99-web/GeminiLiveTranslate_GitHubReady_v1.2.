@@ -228,6 +228,7 @@ object AiStudioWebSessionR19ScreenVideoBridge {
     return null;
   }
   function responseErrorSummary(xhr){
+    if(isLiveChannel(xhr.__aisR19Url))return '';
     try{
       if(!xhr||Number(xhr.readyState||0)<4)return '';
       let text='';try{text=String(xhr.responseText||'');}catch(_){return '';}
@@ -261,7 +262,7 @@ object AiStudioWebSessionR19ScreenVideoBridge {
     if(!state.enabled||!networkRelevant(url))return;
     if(isLiveChannel(url)&&extra)extra.responseError='';
     const path=safeNetworkPath(url),code=Number(status||0),err=safe(error||'',220),readyState=Number(extra&&extra.readyState||0),responseError=safe(extra&&extra.responseError||'',520);
-    if(code>=400&&isLiveChannel(url)&&!state.liveHttpError){
+    if([400,401,403,429].includes(code)&&isLiveChannel(url)&&!state.liveHttpError){
       state.liveHttpError=code;
       diag('LIVE_HTTP_ERROR',{status:code,method:extra&&extra.method});
     }
@@ -936,8 +937,9 @@ object AiStudioWebSessionR19ScreenVideoBridge {
       if(/system|instruction|api.?key|search|filter|voice|language|title|vocabulary/.test(meta))return false;
       return /type|ask|something|message|chat|prompt|send|nhập|hỏi|tin nhắn/.test(meta);
     });
-    if(candidates.length!==1||readComposer(candidates[0]).trim()){
-      if(++state.domHeartbeatSkips<=3)diag('DOM_HEARTBEAT_SKIP',{candidates:candidates.length,reason:'missing-ambiguous-or-busy'});
+    if(candidates.length===1&&readComposer(candidates[0]).trim())return;
+    if(candidates.length!==1){
+      if(++state.domHeartbeatSkips<=3)diag('DOM_HEARTBEAT_SKIP',{candidates:candidates.length,reason:'missing-or-ambiguous'});
       return;
     }
     const el=candidates[0],job={el:el,text:text,direct:direct,via:'',started:Date.now()};
@@ -996,7 +998,9 @@ object AiStudioWebSessionR19ScreenVideoBridge {
         const parentText=el.parentElement&&el.parentElement.querySelectorAll('input,[role="switch"]').length===1?safe(el.parentElement.textContent||'',120):'';
         const label=(attr(el,'aria-label')+' '+attr(el,'name')+' '+attr(el,'id')+' '+safe(el.textContent||'',80)+' '+parentText).toLowerCase();
         if(!/proactive|chủ động/.test(label))continue;
-        const checked=(t==='INPUT'&&el.checked===true)||attr(el,'aria-checked')==='true'||(el.classList&&el.classList.contains('mat-mdc-slide-toggle-checked'));
+        const aria=attr(el,'aria-checked');
+        if(t!=='INPUT'&&aria!=='true'&&aria!=='false')continue;
+        const checked=t==='INPUT'?el.checked===true:aria==='true';
         if(checked!==state.proactiveVideo){
           if(state.proactiveClickAt&&Date.now()-state.proactiveClickAt<4000)return;
           state.proactiveClickAt=Date.now();

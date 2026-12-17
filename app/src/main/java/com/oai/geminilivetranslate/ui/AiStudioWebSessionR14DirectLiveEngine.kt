@@ -74,10 +74,7 @@ object AiStudioWebSessionR14DirectLiveEngine {
     try{
       state.interactionReqShapesLogged++;
       const t=typeof body==='string'?'string':(body instanceof URLSearchParams?'URLSearchParams':(body&&body.constructor&&body.constructor.name||typeof body));
-      let preview='';
-      if(typeof body==='string')preview=body.slice(0,120).replace(/[A-Za-z0-9+/=]{40,}/g,'<b64>');
-      else if(body instanceof URLSearchParams)preview=body.toString().slice(0,120).replace(/[A-Za-z0-9+/=]{40,}/g,'<b64>');
-      emit('INTERACTION_REQ_SHAPE',{n:state.interactionReqShapesLogged,bodyType:t,chars:typeof body==='string'?body.length:(body instanceof URLSearchParams?body.toString().length:-1),preview:preview});
+      emit('INTERACTION_REQ_SHAPE',{n:state.interactionReqShapesLogged,bodyType:t,chars:typeof body==='string'?body.length:(body instanceof URLSearchParams?body.toString().length:-1)});
     }catch(_){}
   }
   function validFrame(v){

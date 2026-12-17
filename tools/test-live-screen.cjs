@@ -8,6 +8,18 @@ function fixture() {
   let now = 100000;
   const jobs = new Map(), events = [], nodes = [];
   const ctx = vm.createContext({
+    XMLHttpRequest:class {
+      constructor(){this.listeners={};}
+      addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);}
+      open(){}
+      send(body){
+        this.body=body;this.status=200;
+        for(const ready of [2,3,4]){
+          this.readyState=ready;
+          for(const fn of this.listeners.readystatechange||[])fn();
+        }
+      }
+    },
     URL, URLSearchParams, Event, KeyboardEvent: Event, location:new URL('https://aistudio.google.com/'),
     navigator:{}, document:{querySelectorAll:()=>nodes}, addEventListener(){},
     Date:{now:()=>now}, getComputedStyle:()=>({}), setInterval(){},
@@ -49,6 +61,18 @@ function fixture() {
   return {ctx,t,d,events,nodes,send,input,tick,element,pump:t.pumpDomHeartbeat};
 }
 async function run(){
+  {
+    const {ctx,input,tick,pump,t}=fixture();
+    const xhr=new ctx.XMLHttpRequest();
+    xhr.open('POST',channel);
+    const raw=new URLSearchParams({req0___data__:JSON.stringify([null,null,[['audio/pcm','AAAA']]])}).toString();
+    xhr.send(raw);
+    assert.equal(xhr.body,raw);
+    tick(3000);pump();tick(500);
+    xhr.open('POST',channel);
+    xhr.send('req1___data__='+encodeURIComponent(input.value));
+    assert.equal(t.state.domHeartbeatsSent,1);
+  }
   for(const status of [200,400]){
     const {ctx,t,d,events,send,input,tick,pump}=fixture();
     pump();assert.equal(input.value,'');
@@ -91,6 +115,27 @@ async function run(){
     t.syncProactiveToggle();assert(toggle.clicked);assert(!t.state.proactiveSynced);
     toggle.checked=true;t.syncProactiveToggle();assert(t.state.proactiveSynced);
     tick(3000);pump();assert.equal(input.value,'');
+  }
+  {
+    const text=[],audio=[];
+    const frame=obj=>{const json=JSON.stringify(obj);return json.length+'\n'+json;};
+    const stream=frame({event_type:'output.transcript.delta',text:'Xin chào'})+
+      frame({event_type:'output.audio.append',data:'AAAA'})+'20\n[';
+    const bytes=new TextEncoder().encode(stream);
+    let pos=0;
+    const reader={async read(){return pos<bytes.length?{value:bytes.slice(pos,++pos),done:false}:{done:true};}};
+    const ctx=vm.createContext({
+      URL,TextDecoder,location:new URL('https://aistudio.google.com/'),
+      fetch:async()=>({status:200,clone:()=>({body:{getReader:()=>reader}})}),
+      AIStudioWebLiveOutput:{onText:(k,v)=>text.push(v),onAudioChunk:(m,v)=>audio.push(v)}
+    });
+    ctx.window=ctx;
+    vm.runInContext(source('R16LiveOutputEngine'),ctx);
+    await ctx.fetch(channel);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(text,['Xin chào']);
+    assert.deepEqual(audio,['AAAA']);
+    assert.equal(ctx.__AIS_LIVE_OUTPUT_ENGINE__.describe().parseErrors,1);
   }
   console.log('Live screen bridge regression checks passed');
 }

@@ -36,10 +36,11 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Ultra-thin hidden Chromium WebView host on `https://aistudio.google.com` whose ONLY jobs are:
- *  1. Passively sniff AI Studio's real MakerSuite RPC `x-goog-api-key`, `x-aistudio-visit-id`,
- *     `x-goog-authuser`, and `x-aistudio-g1-tier` strictly from outgoing requests to
- *     `alkalimakersuite-pa.clients6.google.com` / `webchannel-alkalimakersuite-pa.clients6.google.com`
- *     / `waa-pa.clients6.google.com` (never blind HTML/inline-script regexes).
+ *  1. Passively sniff AI Studio's real RPC keys directly from outgoing requests:
+ *     - MakerSuite `x-goog-api-key` from `alkalimakersuite-pa.clients6.google.com` /
+ *       `webchannel-alkalimakersuite-pa.clients6.google.com`
+ *     - WAA `x-goog-api-key` from `waa-pa.clients6.google.com` (distinct Google project!)
+ *     plus `x-aistudio-visit-id`, `x-goog-authuser`, and `x-aistudio-g1-tier`.
  *  2. Execute Google's official BotGuard interpreter (downloaded by Kotlin OkHttp and evaluated
  *     via `evaluateJavascript` to bypass `require-trusted-types-for 'script'` CSP cleanly) and
  *     run `vm.a(program, ...)` -> `asyncSnapshotFn` to produce fresh `!` proofs.
@@ -52,6 +53,7 @@ internal class AiStudioWaaWebViewHost(
 ) {
     data class SniffedConfig(
         val apiKey: String,
+        val waaApiKey: String,
         val visitId: String,
         val authUser: String,
         val g1Tier: String?,
@@ -74,15 +76,20 @@ internal class AiStudioWaaWebViewHost(
 
     @Volatile private var webView: WebView? = null
     @Volatile private var userAgent: String = ""
-    @Volatile private var sniffedApiKey: String = ""
-    @Volatile private var sniffedApiKeyHost: String = ""
+    @Volatile private var sniffedMakerSuiteKey: String = cachedMakerSuiteKey
+    @Volatile private var sniffedMakerSuiteHost: String = if (cachedMakerSuiteKey.isNotEmpty()) "cache" else ""
+    @Volatile private var sniffedWaaKey: String = cachedWaaKey
+    @Volatile private var sniffedWaaHost: String = if (cachedWaaKey.isNotEmpty()) "cache" else ""
     @Volatile private var sniffedVisitId: String = ""
     @Volatile private var sniffedAuthUser: String = "0"
     @Volatile private var sniffedG1Tier: String? = null
     @Volatile private var pageLoaded = false
 
+    private val seenClients6Hosts = ConcurrentHashMap.newKeySet<String>()
     private val ignoredHostsLogged = ConcurrentHashMap.newKeySet<String>()
-    private val keyReadyLatch = CountDownLatch(1)
+    private val makerSuiteKeyLatch = CountDownLatch(if (cachedMakerSuiteKey.isNotEmpty()) 0 else 1)
+    private val waaKeyLatch = CountDownLatch(if (cachedWaaKey.isNotEmpty()) 0 else 1)
+    private val pageLoadedLatch = CountDownLatch(1)
     private val vmReadyLatch = CountDownLatch(1)
     private val vmErrorRef = AtomicReference<String?>(null)
     private val vmReady = AtomicBoolean(false)
@@ -98,7 +105,12 @@ internal class AiStudioWaaWebViewHost(
 
     fun bootstrapConfig(timeoutMs: Long = 25_000L): SniffedConfig {
         val startedAt = SystemClock.elapsedRealtime()
-        logger.log(2, TAG, "HOST_START url=$BOOTSTRAP_URL timeoutMs=$timeoutMs")
+        logger.log(
+            2,
+            TAG,
+            "HOST_START url=$BOOTSTRAP_URL timeoutMs=$timeoutMs " +
+                "cachedMakerSuite=${sniffedMakerSuiteKey.isNotEmpty()} cachedWaa=${sniffedWaaKey.isNotEmpty()}",
+        )
         val initLatch = CountDownLatch(1)
         val initErr = AtomicReference<Throwable?>(null)
         main.post {
@@ -112,29 +124,50 @@ internal class AiStudioWaaWebViewHost(
             throw it
         }
 
-        val gotKey = keyReadyLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        // Wait for pageLoaded (so V8 main world is ready for BotGuard eval) + MakerSuite key + WAA key
+        val deadline = startedAt + timeoutMs
+        fun remainingMs(): Long = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L)
+
+        val gotMakerSuite = makerSuiteKeyLatch.await(remainingMs(), TimeUnit.MILLISECONDS)
+        val gotWaa = if (gotMakerSuite) waaKeyLatch.await(remainingMs(), TimeUnit.MILLISECONDS) else false
+        if (!pageLoaded) {
+            pageLoadedLatch.await(remainingMs().coerceAtMost(5_000L), TimeUnit.MILLISECONDS)
+        }
+
         val elapsed = SystemClock.elapsedRealtime() - startedAt
-        if (!gotKey || sniffedApiKey.isBlank()) {
+        if (!gotMakerSuite || sniffedMakerSuiteKey.isBlank()) {
             logger.log(
                 0,
                 TAG,
-                "KEY_SNIFF_TIMEOUT ms=$elapsed pageLoaded=$pageLoaded apiKeyPresent=${sniffedApiKey.isNotBlank()} " +
-                    "visitIdPresent=${sniffedVisitId.isNotBlank()} ignoredHosts=[${ignoredHostsLogged.joinToString(",")}]",
+                "MAKERSUITE_KEY_TIMEOUT ms=$elapsed pageLoaded=$pageLoaded " +
+                    "seenHosts=[${seenClients6Hosts.joinToString(",")}] ignoredHosts=[${ignoredHostsLogged.joinToString(",")}]",
             )
-            throw IllegalStateException("AI_STUDIO_API_KEY_NOT_FOUND_TIMEOUT_${elapsed}ms")
+            throw IllegalStateException("AI_STUDIO_MAKERSUITE_API_KEY_NOT_FOUND_TIMEOUT_${elapsed}ms")
+        }
+        if (!gotWaa || sniffedWaaKey.isBlank()) {
+            logger.log(
+                0,
+                TAG,
+                "WAA_KEY_TIMEOUT ms=$elapsed pageLoaded=$pageLoaded " +
+                    "makerSuiteKey=${AiStudioSessionAuthProvider.maskKey(sniffedMakerSuiteKey)} " +
+                    "seenHosts=[${seenClients6Hosts.joinToString(",")}] ignoredHosts=[${ignoredHostsLogged.joinToString(",")}]",
+            )
+            throw IllegalStateException("AI_STUDIO_WAA_API_KEY_NOT_FOUND_TIMEOUT_${elapsed}ms")
         }
 
         val visitId = sniffedVisitId.ifBlank { AiStudioSessionAuthProvider.newVisitId() }
         logger.log(
             2,
             TAG,
-            "BOOTSTRAP_CONFIG_OK ms=$elapsed host=$sniffedApiKeyHost " +
-                "apiKey=${AiStudioSessionAuthProvider.maskKey(sniffedApiKey)} " +
+            "BOOTSTRAP_CONFIG_OK ms=$elapsed makerSuiteHost=$sniffedMakerSuiteHost " +
+                "makerSuiteKey=${AiStudioSessionAuthProvider.maskKey(sniffedMakerSuiteKey)} " +
+                "waaHost=$sniffedWaaHost waaKey=${AiStudioSessionAuthProvider.maskKey(sniffedWaaKey)} " +
                 "visitId=${visitId.take(8)}... authUser=$sniffedAuthUser sniffedTier=${sniffedG1Tier ?: "none"} " +
                 "uaLen=${userAgent.length}",
         )
         return SniffedConfig(
-            apiKey = sniffedApiKey,
+            apiKey = sniffedMakerSuiteKey,
+            waaApiKey = sniffedWaaKey,
             visitId = visitId,
             authUser = sniffedAuthUser,
             g1Tier = sniffedG1Tier,
@@ -157,16 +190,16 @@ internal class AiStudioWaaWebViewHost(
         logger.log(
             2,
             TAG,
-            "WAA_INIT_START apiKey=${AiStudioSessionAuthProvider.maskKey(authSnapshot.apiKey)} timeoutMs=$timeoutMs",
+            "WAA_INIT_START waaApiKey=${AiStudioSessionAuthProvider.maskKey(authSnapshot.waaApiKey)} timeoutMs=$timeoutMs",
         )
 
-        // Step 1: POST Waa/Create via OkHttp
+        // Step 1: POST Waa/Create via OkHttp using the dedicated waa-pa API key
         val createBody = JSONArray().put(WAA_REQUEST_KEY).toString()
         val createReq = Request.Builder()
             .url(WAA_CREATE_URL)
             .post(createBody.toRequestBody("application/json+protobuf".toMediaType()))
             .header("Content-Type", "application/json+protobuf")
-            .header("X-Goog-Api-Key", authSnapshot.apiKey)
+            .header("X-Goog-Api-Key", authSnapshot.waaApiKey)
             .header("X-User-Agent", "grpc-web-javascript/0.1")
             .header("Origin", AiStudioSessionAuthProvider.ORIGIN)
             .header("Referer", AiStudioSessionAuthProvider.REFERER)
@@ -316,7 +349,9 @@ internal class AiStudioWaaWebViewHost(
             p.latch.countDown()
         }
         pendingSigns.clear()
-        keyReadyLatch.countDown()
+        makerSuiteKeyLatch.countDown()
+        waaKeyLatch.countDown()
+        pageLoadedLatch.countDown()
         vmReadyLatch.countDown()
         main.post {
             val wv = webView
@@ -339,26 +374,50 @@ internal class AiStudioWaaWebViewHost(
         g1Tier: String,
     ) {
         val normalizedHost = host.lowercase().trim()
-        val isTargetHost = isMakerSuiteRpcHost(normalizedHost)
+        if (normalizedHost.isNotEmpty() && (normalizedHost.endsWith("clients6.google.com") || normalizedHost.endsWith("googleapis.com"))) {
+            seenClients6Hosts.add(normalizedHost)
+        }
+
+        val isMakerSuite = isMakerSuiteHost(normalizedHost)
+        val isWaa = isWaaHost(normalizedHost)
 
         if (apiKey.startsWith("AIza") && apiKey.length >= 30) {
-            if (isTargetHost) {
-                if (sniffedApiKey.isBlank()) {
-                    sniffedApiKey = apiKey
-                    sniffedApiKeyHost = normalizedHost
-                    logger.log(
-                        2,
-                        TAG,
-                        "KEY_SNIFFED source=$source host=$normalizedHost apiKey=${AiStudioSessionAuthProvider.maskKey(apiKey)}",
-                    )
-                    keyReadyLatch.countDown()
+            when {
+                isMakerSuite -> {
+                    if (sniffedMakerSuiteKey.isBlank()) {
+                        sniffedMakerSuiteKey = apiKey
+                        sniffedMakerSuiteHost = normalizedHost
+                        cachedMakerSuiteKey = apiKey
+                        logger.log(
+                            2,
+                            TAG,
+                            "MAKERSUITE_KEY_SNIFFED source=$source host=$normalizedHost apiKey=${AiStudioSessionAuthProvider.maskKey(apiKey)}",
+                        )
+                        makerSuiteKeyLatch.countDown()
+                    }
                 }
-            } else if (normalizedHost.isNotEmpty() && ignoredHostsLogged.add(normalizedHost)) {
-                logger.log(
-                    3,
-                    TAG,
-                    "KEY_IGNORED_OTHER_HOST source=$source host=$normalizedHost apiKey=${AiStudioSessionAuthProvider.maskKey(apiKey)}",
-                )
+
+                isWaa -> {
+                    if (sniffedWaaKey.isBlank()) {
+                        sniffedWaaKey = apiKey
+                        sniffedWaaHost = normalizedHost
+                        cachedWaaKey = apiKey
+                        logger.log(
+                            2,
+                            TAG,
+                            "WAA_KEY_SNIFFED source=$source host=$normalizedHost apiKey=${AiStudioSessionAuthProvider.maskKey(apiKey)}",
+                        )
+                        waaKeyLatch.countDown()
+                    }
+                }
+
+                normalizedHost.isNotEmpty() && ignoredHostsLogged.add(normalizedHost) -> {
+                    logger.log(
+                        3,
+                        TAG,
+                        "KEY_IGNORED_OTHER_HOST source=$source host=$normalizedHost apiKey=${AiStudioSessionAuthProvider.maskKey(apiKey)}",
+                    )
+                }
             }
         }
 
@@ -366,7 +425,7 @@ internal class AiStudioWaaWebViewHost(
             sniffedVisitId = visitId
             logger.log(3, TAG, "VISIT_ID_SNIFFED source=$source host=$normalizedHost visitId=${visitId.take(8)}...")
         }
-        if (authUser.isNotEmpty() && isTargetHost) {
+        if (authUser.isNotEmpty() && isMakerSuite) {
             sniffedAuthUser = authUser
         }
         if (g1Tier.isNotEmpty() && sniffedG1Tier.isNullOrBlank()) {
@@ -425,32 +484,34 @@ internal class AiStudioWaaWebViewHost(
                 view: WebView,
                 request: WebResourceRequest,
             ): WebResourceResponse? {
-                val host = request.url?.host?.lowercase().orEmpty()
+                val uri = request.url
+                val host = uri?.host?.lowercase().orEmpty()
                 if (host.endsWith("clients6.google.com") || host.endsWith("googleapis.com")) {
+                    seenClients6Hosts.add(host)
+                    var apiKey = runCatching { uri?.getQueryParameter("key") }.getOrNull().orEmpty().trim()
+                    var visitId = ""
+                    var authUser = ""
+                    var g1Tier = ""
                     val hdrs = request.requestHeaders
                     if (!hdrs.isNullOrEmpty()) {
-                        var apiKey = ""
-                        var visitId = ""
-                        var authUser = ""
-                        var g1Tier = ""
                         for ((k, v) in hdrs) {
                             when (k.lowercase()) {
-                                "x-goog-api-key" -> apiKey = v.trim()
+                                "x-goog-api-key" -> if (v.isNotBlank()) apiKey = v.trim()
                                 "x-aistudio-visit-id" -> visitId = v.trim()
                                 "x-goog-authuser" -> authUser = v.trim()
                                 "x-aistudio-g1-tier" -> g1Tier = v.trim()
                             }
                         }
-                        if (apiKey.isNotEmpty() || visitId.isNotEmpty() || g1Tier.isNotEmpty()) {
-                            recordSniffedHeaders(
-                                source = "native_intercept",
-                                host = host,
-                                apiKey = apiKey,
-                                visitId = visitId,
-                                authUser = authUser,
-                                g1Tier = g1Tier,
-                            )
-                        }
+                    }
+                    if (apiKey.isNotEmpty() || visitId.isNotEmpty() || g1Tier.isNotEmpty()) {
+                        recordSniffedHeaders(
+                            source = "native_intercept",
+                            host = host,
+                            apiKey = apiKey,
+                            visitId = visitId,
+                            authUser = authUser,
+                            g1Tier = g1Tier,
+                        )
                     }
                 }
                 return null
@@ -462,6 +523,7 @@ internal class AiStudioWaaWebViewHost(
 
             override fun onPageFinished(view: WebView, url: String?) {
                 pageLoaded = true
+                pageLoadedLatch.countDown()
                 logger.log(2, TAG, "PAGE_FINISHED url=${url?.take(120)}")
                 if (!supportsDocStart) {
                     view.evaluateJavascript(DOCUMENT_START, null)
@@ -497,10 +559,12 @@ internal class AiStudioWaaWebViewHost(
                 "HEADER_SNIFF" -> {
                     val rawUrl = payload.optString("url", "").trim()
                     val host = extractHost(rawUrl)
+                    val queryKey = extractQueryKey(rawUrl)
+                    val apiKey = payload.optString("apiKey", "").trim().ifBlank { queryKey }
                     recordSniffedHeaders(
                         source = payload.optString("source", "js"),
                         host = host,
-                        apiKey = payload.optString("apiKey", "").trim(),
+                        apiKey = apiKey,
                         visitId = payload.optString("visitId", "").trim(),
                         authUser = payload.optString("authUser", "").trim(),
                         g1Tier = payload.optString("g1Tier", "").trim(),
@@ -567,17 +631,30 @@ internal class AiStudioWaaWebViewHost(
         private const val WAA_REQUEST_KEY = "lmnUSbltwc5ULv48iKLX"
         private val IDENT_REGEX = Regex("^[A-Za-z_\$][A-Za-z0-9_\$]{1,40}\$")
         private val BG_HASH_REGEX = Regex("/js/bg/([^/.?]+)\\.js")
+        private val QUERY_KEY_REGEX = Regex("(?:^|[?&])key=(AIza[0-9A-Za-z_-]{30,})")
 
-        internal fun isMakerSuiteRpcHost(host: String): Boolean {
+        @Volatile private var cachedMakerSuiteKey: String = ""
+        @Volatile private var cachedWaaKey: String = ""
+
+        internal fun isMakerSuiteHost(host: String): Boolean {
             val h = host.lowercase().trim()
             return h == "alkalimakersuite-pa.clients6.google.com" ||
-                h == "webchannel-alkalimakersuite-pa.clients6.google.com" ||
-                h == "waa-pa.clients6.google.com"
+                h == "webchannel-alkalimakersuite-pa.clients6.google.com"
+        }
+
+        internal fun isWaaHost(host: String): Boolean {
+            val h = host.lowercase().trim()
+            return h == "waa-pa.clients6.google.com" || h == "jnn-pa.googleapis.com"
         }
 
         internal fun extractHost(rawUrl: String): String {
             if (rawUrl.isBlank()) return ""
             return runCatching { URI(rawUrl).host?.lowercase().orEmpty() }.getOrDefault("")
+        }
+
+        internal fun extractQueryKey(rawUrl: String): String {
+            if (rawUrl.isBlank()) return ""
+            return QUERY_KEY_REGEX.find(rawUrl)?.groupValues?.getOrNull(1).orEmpty()
         }
 
         /**
@@ -758,6 +835,9 @@ internal class AiStudioWaaWebViewHost(
       window.fetch=function(input,init){
         try{
           const url=typeof input==='string'?input:(input&&typeof input.url==='string'?input.url:'');
+          if(url.indexOf('waa-pa.clients6.google.com')>=0||url.indexOf('alkalimakersuite-pa.clients6.google.com')>=0){
+            emit('HEADER_SNIFF',{source:'fetch_url',url:url});
+          }
           if(input&&input.headers)scanHeadersObj(input.headers,'fetch_req',url);
           if(init&&init.headers)scanHeadersObj(init.headers,'fetch',url);
         }catch(_){}
@@ -769,7 +849,13 @@ internal class AiStudioWaaWebViewHost(
   try{
     const origOpen=XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open=function(method,url){
-      try{this.__aisUrl=String(url||'');}catch(_){}
+      try{
+        const u=String(url||'');
+        this.__aisUrl=u;
+        if(u.indexOf('waa-pa.clients6.google.com')>=0||u.indexOf('alkalimakersuite-pa.clients6.google.com')>=0){
+          emit('HEADER_SNIFF',{source:'xhr_url',url:u});
+        }
+      }catch(_){}
       return origOpen.apply(this,arguments);
     };
     const origSetHeader=XMLHttpRequest.prototype.setRequestHeader;

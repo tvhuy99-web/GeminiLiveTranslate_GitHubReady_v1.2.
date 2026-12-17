@@ -28,6 +28,7 @@ internal object AiStudioSessionAuthProvider {
         val sapisid1p: String?,
         val sapisid3p: String?,
         val apiKey: String,
+        val waaApiKey: String = apiKey,
         val authUser: String,
         val visitId: String,
         val g1Tier: String?,

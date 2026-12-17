@@ -143,6 +143,7 @@ internal class AiStudioWebRealtimeClient(
                 cookieHeader = cookieAudit.rawHeader,
                 authorizationHeader = initialAuthHeader,
                 apiKey = sniffed.apiKey,
+                waaApiKey = sniffed.waaApiKey,
                 authUser = sniffed.authUser,
                 visitId = sniffed.visitId,
                 userAgent = sniffed.userAgent,

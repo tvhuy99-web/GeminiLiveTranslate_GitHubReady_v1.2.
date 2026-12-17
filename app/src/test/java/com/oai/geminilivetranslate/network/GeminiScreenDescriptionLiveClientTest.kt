@@ -59,6 +59,17 @@ class GeminiScreenDescriptionLiveClientTest {
             .getJSONObject("prebuiltVoiceConfig")
             .getString("voiceName")
         assertEquals("Puck", voiceName)
+        assertTrue(setup.has("proactivity"))
+    }
+
+    @Test
+    fun proactiveVideoDisabledOmitsProactivityConfig() {
+        val setup = JSONObject(
+            GeminiScreenDescriptionLiveClient.createSetupMessage(
+                outputLanguage = "Tiếng Việt (vi)",
+                proactiveVideo = false,
+            ),
+        ).getJSONObject("setup")
         assertFalse(setup.has("proactivity"))
     }
 

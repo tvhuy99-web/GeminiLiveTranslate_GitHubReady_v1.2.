@@ -9,6 +9,8 @@ import android.os.SystemClock
 import com.oai.geminilivetranslate.GeminiTranslateApp
 import com.oai.geminilivetranslate.core.AiStudioWebSessionExecutor
 import com.oai.geminilivetranslate.core.AppPreferences
+import com.oai.geminilivetranslate.core.GeminiSentences
+import org.json.JSONArray
 import com.oai.geminilivetranslate.core.SessionLogger
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -46,7 +48,7 @@ class AiStudioFileTranscribeClient(
         onProgress("Tệp đã tải/xử lý xong. Ứng dụng đang tự nhấn Run để bắt đầu chép lời...", 55)
         logger.log(2, TAG, "R24_FILE_TRANSCRIBE_AUTO_SUBMIT_START model=$model prompt=false fileOnly=true")
         val result = generateFileOnly(exec)
-        val parsed = parsePlainTranscript(result.modelText)
+        val parsed = parsePlainTranscript(result.modelText, result.sttWords)
         logger.log(2, TAG, "DONE backend=aistudio-file model=$model chars=${parsed.text.length} words=${parsed.words.size} elapsedMs=${SystemClock.elapsedRealtime()-startedAt}")
         onProgress("Đang tạo kết quả...", 98)
         return parsed
@@ -137,15 +139,33 @@ class AiStudioFileTranscribeClient(
         return r
     }
 
-    private fun parsePlainTranscript(raw: String): GeminiFileTranscribeClient.Result {
+    private fun parsePlainTranscript(raw: String, timings: JSONArray?): GeminiFileTranscribeClient.Result {
         val clean = raw.trim()
             .removePrefix("```text")
             .removePrefix("```")
             .removeSuffix("```")
             .trim()
         if (clean.isBlank()) error("AI Studio trả bản chép lời rỗng")
-        return GeminiFileTranscribeClient.Result(clean, emptyList())
+        return GeminiFileTranscribeClient.Result(clean, studioWordTimes(timings))
     }
 
     private companion object { const val TAG = "AiStudioFileTranscribe" }
+}
+
+internal fun studioWordTimes(timings: JSONArray?): List<GeminiSentences.Span> {
+    val words = ArrayList<GeminiSentences.Span>()
+    if (timings != null) {
+        for (i in 0 until timings.length()) {
+            val row = timings.optJSONArray(i)
+            val start = row?.optLong(1, -1L) ?: -1L
+            val end = row?.optLong(2, -1L) ?: -1L
+            val text = row?.optString(0).orEmpty()
+            if (text.isBlank() || start < 0 || end <= start) {
+                words.clear()
+                break
+            }
+            words.add(GeminiSentences.Span(text, start, end))
+        }
+    }
+    return words
 }

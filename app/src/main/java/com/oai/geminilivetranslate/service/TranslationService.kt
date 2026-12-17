@@ -38,6 +38,7 @@ import com.oai.geminilivetranslate.core.SessionUiState
 import com.oai.geminilivetranslate.core.SettingsPolicy
 import com.oai.geminilivetranslate.core.SrtParser
 import com.oai.geminilivetranslate.core.SourceMode
+import com.oai.geminilivetranslate.core.GeminiSentences
 import com.oai.geminilivetranslate.core.SubtitleStore
 import com.oai.geminilivetranslate.core.TimelineWavMixer
 import com.oai.geminilivetranslate.core.WavWriter
@@ -48,6 +49,7 @@ import com.oai.geminilivetranslate.network.GeminiFileTranscribeClient
 import com.oai.geminilivetranslate.network.GeminiLiveClient
 import com.oai.geminilivetranslate.network.GeminiVideoDescriptionClient
 import com.oai.geminilivetranslate.network.OpenAiCompatibleVideoDescriptionClient
+import com.oai.geminilivetranslate.network.SubtitleRoute
 import com.oai.geminilivetranslate.network.SubtitleTranslationClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -812,9 +814,14 @@ class TranslationService : LifecycleService() {
             return
         }
 
-        if (keyStore.orderedGeminiKeys().isEmpty()) {
-            logger.log(1, "SubtitleTranslate", "Không thể dịch vì chưa có API Key")
-            updateState { it.copy(status = "Chưa có API Key để dịch phụ đề") }
+        val route = try {
+            SubtitleRoute(AiApiSettingsStore(this).load())
+        } catch (error: IllegalArgumentException) {
+            updateState { it.copy(status = error.message ?: "Cấu hình dịch phụ đề không hợp lệ") }
+            return
+        }
+        if (!route.proxy && keyStore.orderedGeminiKeys().isEmpty()) {
+            updateState { it.copy(status = "Chưa có Gemini API Key để dịch phụ đề") }
             return
         }
 
@@ -824,11 +831,12 @@ class TranslationService : LifecycleService() {
         logger.log(
             2,
             "SubtitleTranslate",
-            "Bắt đầu tác vụ UI model=${AppPreferences.SUBTITLE_TRANSLATE_MODEL} cues=${sourceCues.size} chars=$sourceChars signature=$sourceSignature",
+            "Bắt đầu tác vụ UI provider=${route.provider} model=${route.model} cues=${sourceCues.size} chars=$sourceChars signature=$sourceSignature",
         )
         DiagnosticContext.updateAll(
             mapOf(
-                "subtitleTranslate.model" to AppPreferences.SUBTITLE_TRANSLATE_MODEL,
+                "subtitleTranslate.provider" to route.provider,
+                "subtitleTranslate.model" to route.model,
                 "subtitleTranslate.cues" to sourceCues.size,
                 "subtitleTranslate.sourceChars" to sourceChars,
                 "subtitleTranslate.sourceSignature" to sourceSignature,
@@ -847,21 +855,30 @@ class TranslationService : LifecycleService() {
         subtitleTranslationJob?.cancel()
         subtitleTranslationJob = serviceScope.launch(Dispatchers.IO) {
             try {
-                val result = runWithGeminiKeyFailover("dịch phụ đề") { candidateKey, keyIndex, keyCount ->
+                fun translate(key: String): SubtitleTranslationClient.Result {
                     val client = SubtitleTranslationClient(
-                        apiKey = candidateKey,
+                        route = route,
+                        apiKey = key,
                         logger = logger,
                         includeTranscriptInLogs = settings.logIncludeTranscript,
                     )
-                    try {
-                        if (keyIndex > 0) {
-                            updateState { it.copy(status = "Đang thử API Key ${keyIndex + 1}/$keyCount để dịch phụ đề...") }
-                        }
+                    return try {
                         client.translate(sourceCues)
                     } finally {
                         client.close()
                     }
                 }
+                val result = if (route.proxy) {
+                    translate(keyStore.load().proxyKey.orEmpty())
+                } else {
+                    runWithGeminiKeyFailover("dịch phụ đề") { candidateKey, keyIndex, keyCount ->
+                        if (keyIndex > 0) {
+                            updateState { it.copy(status = "Đang thử API Key ${keyIndex + 1}/$keyCount để dịch phụ đề...") }
+                        }
+                        translate(candidateKey)
+                    }
+                }
+                if (!isActive) return@launch
                 val currentCues = subtitles.snapshot()
                 val currentSignature = subtitleSignature(currentCues)
                 if (currentSignature != sourceSignature || currentCues.size != sourceCues.size) {
@@ -1229,6 +1246,7 @@ class TranslationService : LifecycleService() {
                 return
             }
         }
+        if (isTranscribeMode() && currentMode == SourceMode.FILE) return
         transcript.trim().takeIf(String::isNotBlank)?.let(store::append)
     }
 
@@ -1842,7 +1860,7 @@ class TranslationService : LifecycleService() {
                 stopTranslation("Chưa chọn tệp")
                 return@launch
             }
-            val workDir = File(cacheDir, "transcribe-$sessionId").apply { deleteRecursively(); mkdirs() }
+            val workDir = File(cacheDir, "studio-audio/transcribe-$sessionId").apply { deleteRecursively(); mkdirs() }
             val totalStartedAt = SystemClock.elapsedRealtime()
             try {
                 val name = selectedFileName ?: uri.lastPathSegment ?: "audio"
@@ -1851,13 +1869,26 @@ class TranslationService : LifecycleService() {
                 val sourceBytes = sourceSizeBytes(uri)
                 logger.log(2, "TranscribeFile", "Bắt đầu xử lý name=$name mime=$mimeType video=$video sourceBytes=$sourceBytes")
 
-                var durationMs = runCatching { mediaDurationMs(uri) }.getOrDefault(0L)
+                val durationMs = runCatching { mediaDurationMs(uri) }.getOrDefault(0L)
                 if (durationMs > MAX_TRANSCRIBE_FILE_DURATION_MS) error("Tệp dài quá 30 phút. Hãy cắt tệp ngắn hơn rồi thử lại")
 
                 val aiStudioMode = AiStudioLiveBackendPolicy.preferAiStudio(this@TranslationService)
-                if (aiStudioMode && durationMs <= 0L) error("Không đọc được thời lượng tệp")
+                val convert = video || durationMs <= 0L || sourceBytes <= 0L ||
+                    (!aiStudioMode && mimeType !in setOf("audio/wav", "audio/mpeg", "audio/flac")) ||
+                    (aiStudioMode && !mimeType.startsWith("audio/"))
+                val wav = if (convert) {
+                    updateState { it.copy(status = "Đang chuẩn bị âm thanh...", progressPercent = 0) }
+                    val audio = MediaConversion.forTranscription(this@TranslationService, uri, workDir, MAX_TRANSCRIBE_FILE_DURATION_MS)
+                    val audioMs = mediaDurationMs(Uri.fromFile(audio))
+                    check(audioMs > 0L) { "Không đọc được thời lượng âm thanh" }
+                    check(audioMs <= MAX_TRANSCRIBE_FILE_DURATION_MS) { "Tệp dài quá 30 phút" }
+                    audio
+                } else null
                 val result: GeminiFileTranscribeClient.Result = if (aiStudioMode) {
                     logger.log(2, "BackendRoute", "FILE_TRANSCRIBE backend=aistudio-file model=${AppPreferences.TRANSCRIBE_FILE_MODEL} live=false")
+                    val upload = if (wav == null) uri else androidx.core.content.FileProvider.getUriForFile(
+                        this@TranslationService, "$packageName.files", wav,
+                    )
                     val c = AiStudioFileTranscribeClient(
                         context = this@TranslationService,
                         logger = logger,
@@ -1867,9 +1898,9 @@ class TranslationService : LifecycleService() {
                     try {
                         c.transcribe(
                             resolver = contentResolver,
-                            uri = uri,
-                            displayName = name,
-                            mimeType = mimeType,
+                            uri = upload,
+                            displayName = wav?.name ?: name,
+                            mimeType = if (wav != null) "audio/wav" else mimeType,
                             speakerDiarization = speakerDiarization,
                         ) { status, percent ->
                             updateState { it.copy(status = status, progressPercent = percent.coerceIn(0, 98)) }
@@ -1878,16 +1909,7 @@ class TranslationService : LifecycleService() {
                         c.close()
                         if (aiStudioFileTranscribeClient === c) aiStudioFileTranscribeClient = null
                     }
-                } else if (video || durationMs <= 0L || sourceBytes <= 0L ||
-                    mimeType !in setOf("audio/wav", "audio/mpeg", "audio/flac")) {
-                    updateState { it.copy(status = "Đang chuẩn bị âm thanh...", progressPercent = 0) }
-                    val wav = MediaConversion.forTranscription(
-                        this@TranslationService, uri, workDir, MAX_TRANSCRIBE_FILE_DURATION_MS,
-                    )
-                    val audioMs = mediaDurationMs(Uri.fromFile(wav))
-                    check(audioMs > 0L) { "Không đọc được thời lượng âm thanh" }
-                    check(audioMs <= MAX_TRANSCRIBE_FILE_DURATION_MS) { "Tệp dài quá 30 phút" }
-                    if (durationMs <= 0L) durationMs = audioMs
+                } else if (wav != null) {
                     runWithGeminiKeyFailover("chép lời tệp") { candidateKey, keyIndex, keyCount ->
                         val c = GeminiFileTranscribeClient(candidateKey, logger)
                         try {
@@ -1910,16 +1932,20 @@ class TranslationService : LifecycleService() {
                     }
                 }
 
-                val cues = buildTranscriptionCues(result.words, speakerDiarization)
-                if (cues.isNotEmpty()) subtitles.replaceTimed(cues) else {
-                    subtitles.reset()
-                    result.text.trim().takeIf(String::isNotBlank)?.let { subtitles.appendTimed(it, 0L, durationMs.coerceAtLeast(1_000L)) }
+                transcribePlainText = result.text
+                val cues = GeminiSentences.align(result.text, result.words).mapIndexed { index, span ->
+                    SubtitleStore.Cue(index + 1, span.startMs, span.endMs, span.text)
                 }
-                transcribePlainText = if (speakerDiarization && cues.isNotEmpty()) subtitles.plainText() else result.text.trim().ifBlank { subtitles.plainText() }
+                subtitles.replaceTimed(cues)
                 fileInputEnded = true
-                updateState { it.copy(transcript = transcribePlainText.takeLast(MAX_TRANSCRIPT_CHARS), status = "Đã hoàn tất chép lời", progressPercent = 100) }
+                val completion = when {
+                    result.text.isBlank() -> "Gemini không trả về văn bản"
+                    cues.isEmpty() -> "Chỉ có văn bản. Không đủ dấu kết câu hoặc mốc thời gian khớp từ Gemini"
+                    else -> "Đã hoàn tất chép lời"
+                }
+                updateState { it.copy(transcript = transcribePlainText.takeLast(MAX_TRANSCRIPT_CHARS), status = completion, progressPercent = 100) }
                 logger.log(2, "TranscribeFile", "Hoàn tất toàn bộ totalElapsedMs=${SystemClock.elapsedRealtime()-totalStartedAt} chars=${transcribePlainText.length} words=${result.words.size} cues=${cues.size} backend=${if (aiStudioMode) "aistudio-file" else "gemini-api"}")
-                stopTranslation("Đã hoàn tất chép lời")
+                stopTranslation(completion)
             } catch (error: Throwable) {
                 if (error is kotlinx.coroutines.CancellationException) return@launch
                 logger.log(0, "TranscribeFile", "Chép lời tệp thất bại elapsedMs=${SystemClock.elapsedRealtime()-totalStartedAt}", error)
@@ -2001,58 +2027,6 @@ class TranslationService : LifecycleService() {
             "3gp", "3gpp", "mkv" -> true
             else -> false
         }
-
-    private fun buildTranscriptionCues(
-        words: List<GeminiFileTranscribeClient.WordInfo>,
-        diarization: Boolean,
-    ): List<SubtitleStore.Cue> {
-        if (words.isEmpty()) return emptyList()
-        val speakerLabels = linkedMapOf<String, String>()
-
-        fun label(raw: String?): String? {
-            if (!diarization || raw.isNullOrBlank()) return null
-            return speakerLabels.getOrPut(raw) { "Người nói ${speakerLabels.size + 1}" }
-        }
-
-        val cues = ArrayList<SubtitleStore.Cue>()
-        var group = ArrayList<GeminiFileTranscribeClient.WordInfo>()
-        var groupSpeaker: String? = null
-
-        fun flush() {
-            if (group.isEmpty()) return
-            val body = normalizeWordSpacing(group.joinToString(" ") { it.text })
-            val speaker = label(groupSpeaker)
-            val text = if (speaker == null) body else "$speaker: $body"
-            cues += SubtitleStore.Cue(
-                index = cues.size + 1,
-                startMs = group.first().startMs,
-                endMs = group.last().endMs.coerceAtLeast(group.first().startMs + 1L),
-                text = text,
-            )
-            group = ArrayList()
-            groupSpeaker = null
-        }
-
-        words.sortedBy { it.startMs }.forEach { word ->
-            val speakerChanged = diarization && group.isNotEmpty() && word.speaker != groupSpeaker
-            val tooLong = group.isNotEmpty() && (
-                word.endMs - group.first().startMs >= 5_500L ||
-                    group.size >= 14 ||
-                    group.sumOf { it.text.length + 1 } >= 84
-                )
-            if (speakerChanged || tooLong) flush()
-            if (group.isEmpty()) groupSpeaker = word.speaker
-            group += word
-        }
-        flush()
-        return cues
-    }
-
-    private fun normalizeWordSpacing(value: String): String = value
-        .replace(Regex("\\s+([,.;:!?%])"), "\$1")
-        .replace(Regex("([\\(\\[\\{])\\s+"), "\$1")
-        .replace(Regex("\\s+"), " ")
-        .trim()
 
     private fun launchSource() {
         if (sourceStarted || !_state.value.running) return

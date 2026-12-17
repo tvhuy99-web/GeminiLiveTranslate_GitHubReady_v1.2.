@@ -1,14 +1,15 @@
 package com.oai.geminilivetranslate.core
 
-
 object AiFunctionModelCatalog {
-    fun summary(videoDescriptionModel: String = AppPreferences.VIDEO_DESCRIPTION_MODEL): String {
-        val videoModel = videoDescriptionModel.trim().removePrefix("models/")
-            .ifBlank { AppPreferences.VIDEO_DESCRIPTION_MODEL }
-        return "liveTranslate=${AppPreferences.DEFAULT_MODEL} " +
+    fun summary(): String =
+        "liveTranslate=${AppPreferences.DEFAULT_MODEL} " +
             "liveTranscribe=${AppPreferences.TRANSCRIBE_LIVE_MODEL} " +
-            "fileTranscribe=${AppPreferences.TRANSCRIBE_FILE_MODEL} " +
-            "subtitleTranslate=${AppPreferences.SUBTITLE_TRANSLATE_MODEL} " +
-            "videoDescription=$videoModel"
+            "fileTranscribe=${AppPreferences.TRANSCRIBE_FILE_MODEL}"
+
+    fun summary(settings: AiApiSettings): String {
+        val model = if (settings.provider == AiApiSettingsStore.PROVIDER_OPENAI) {
+            settings.proxyModel.ifBlank { "unset" }
+        } else settings.geminiModel
+        return "${summary()} provider=${settings.provider} subtitleTranslate=$model videoDescription=$model"
     }
 }

@@ -91,6 +91,13 @@ object AiStudioWebSessionLabScripts {
           }
 
           function recordResult(source,status,ok,text,responseType,contentType,phase,partial) {
+            // Extract timestamps locally before truncating the diagnostic preview.
+            if(ok&&status>=200&&status<300){
+              try{
+                const stt=window.__AIS_STT_PAGE__;
+                if(stt&&stt.acceptTranscription)stt.acceptTranscription(text);
+              }catch(_){}
+            }
             state.lastResult = resultPayload(source,status,ok,text,responseType,contentType,phase,partial);
             emit('GENERATE_RESULT', state.lastResult);
           }

@@ -2,7 +2,7 @@ package com.oai.geminilivetranslate.ui
 
 
 object AiStudioSttPageBridge {
-    const val VERSION = "2026-09-05-stt-page-r7-post-2xx-delta-gate"
+    const val VERSION = "2026-12-17-stt-word-timing"
 
     val DOCUMENT_START: String = """
         (function() {
@@ -209,6 +209,87 @@ object AiStudioSttPageBridge {
             state.baselineLines=set;
           }
 
+          // AI Studio renders an entire turn as one .stt-content. The time range
+          // next to it is not a list of word timings.
+          function studioText(){
+            return Array.from(document.querySelectorAll('.stt-turn .stt-text.stt-content'))
+              .map(function(n){return String(n.innerText||n.textContent||'').trim();})
+              .filter(Boolean).join('\n');
+          }
+
+          function configureWordTimes(){
+            function toggle(id,label){
+              return document.querySelector('[data-test-id="'+id+'"] button[aria-checked],button[aria-label="'+label+'"][aria-checked]');
+            }
+            const smart=toggle('polishedTranscriptToggle','Smart transcription');
+            const words=toggle('wordTimestampsToggle','Word timestamps');
+            if(smart&&smart.getAttribute('aria-checked')==='true'){
+              if(!smart.disabled)smart.click();
+              return 'disabling-smart';
+            }
+            if(!words)return 'not-visible';
+            if(words.getAttribute('aria-checked')==='true')return 'enabled';
+            if(!words.disabled)words.click();
+            return 'enabling';
+          }
+
+          function timeMs(value){
+            if(typeof value==='string'&&/^\d+(\.\d+)?s$/.test(value))
+              return Math.round(Number(value.slice(0,-1))*1000);
+            if(Array.isArray(value)&&value.length<=2){
+              value={seconds:value[0],nanos:value[1]};
+            }
+            if(!value||typeof value!=='object'||(value.seconds==null&&value.nanos==null))return null;
+            if([value.seconds,value.nanos].some(function(v){return v!=null&&
+              (typeof v!=='number'&&typeof v!=='string'||!/^\d+$/.test(String(v)));}))return null;
+            const sec=Number(value.seconds==null?0:value.seconds),ns=Number(value.nanos==null?0:value.nanos);
+            if(!Number.isInteger(sec)||sec<0||!Number.isInteger(ns)||ns<0||ns>=1000000000)return null;
+            return sec*1000+Math.round(ns/1000000);
+          }
+
+          function wordSpan(node){
+            let token,start,end;
+            if(Array.isArray(node)){
+              // Protobuf JSON arrays contain a word and a pair of Duration fields.
+              if(node.length<3||node.length>20)return null;
+              const times=node.map(timeMs).filter(function(t){return t!==null;});
+              if(times.length!==2)return null;
+              start=times[0];end=times[1];
+              token=node.find(function(v){return typeof v==='string'&&timeMs(v)===null&&v.trim()&&!/^spk:\d+$/.test(v);});
+            }else{
+              token=node.word||node.text;
+              start=timeMs(node.startOffset??node.start_offset??node.startTime??node.start_time);
+              end=timeMs(node.endOffset??node.end_offset??node.endTime??node.end_time);
+            }
+            if(typeof token!=='string'||!token.trim()||start===null||end===null||end<=start||end>1801000)return null;
+            return [token.trim(),start,end];
+          }
+
+          function readWordTimes(raw){
+            const words=[];
+            function walk(node,depth){
+              if(!node||typeof node!=='object'||depth>48)return;
+              const span=wordSpan(node);
+              if(span){words.push(span);return;}
+              if(Array.isArray(node))node.forEach(function(v){walk(v,depth+1);});
+              else Object.keys(node).forEach(function(k){walk(node[k],depth+1);});
+            }
+            const data=String(raw||'').replace(/^\s*\)\]\}'[^\n]*\n/,'').trim();
+            if(!data)return words;
+            let root;
+            try{root=JSON.parse(data);}catch(_){
+              // Some responses use individual length-prefixed or SSE records.
+              for(const line of data.split(/\r?\n/)){
+                const json=line.replace(/^data:\s*/,'').trim();
+                if(!json||json==='[DONE]'||/^\d+$/.test(json))continue;
+                try{walk(JSON.parse(json),0);}catch(_){return [];}
+              }
+              return words;
+            }
+            walk(root,0);
+            return words;
+          }
+
           function dedicatedTranscript(){
             const candidates=[];
             let nodes=[];
@@ -268,12 +349,18 @@ object AiStudioSttPageBridge {
 
           const api={
             version:'$VERSION',
+            acceptTranscription:function(raw){
+              if(!state.runStartedAt)return;
+              state.received=true;
+              state.words=[];
+              state.words=readWordTimes(raw);
+            },
 
             pageState:function(expected){
               try{
                 const s=surface(),e=model(expected),modelOk=!e||!s.urlModel||s.urlModel===e,
                   out={
-                    ok:true,ready:!!(s.stt&&modelOk),expectedModel:e,urlModel:s.urlModel,
+                    ok:true,ready:!!(s.stt&&modelOk),wordTimes:s.stt&&!state.runStartedAt?configureWordTimes():"unchanged",expectedModel:e,urlModel:s.urlModel,
                     sttSurface:s.stt,zeroState:s.zeroState,audioInput:s.audioInput,title:s.title,
                     path:String(location.pathname||'').slice(0,300)
                   };
@@ -347,6 +434,12 @@ object AiStudioSttPageBridge {
             },
 
             runTarget:function(){
+              const mode=configureWordTimes();
+              if(mode==='disabling-smart'||mode==='enabling')return {ok:false,error:mode};
+              state.words=[];
+              state.received=false;
+              state.previousText='';
+              state.stableText=0;
               const r=runButton(),out=point(r.el);
               out.score=r.score;
               out.candidates=r.candidates;
@@ -370,7 +463,7 @@ object AiStudioSttPageBridge {
             },
 
             resultState:function(){
-              const dedicated=dedicatedTranscript(),delta=bodyDelta();
+              const transcript=studioText(),dedicated=transcript||dedicatedTranscript(),delta=bodyDelta();
               let net=null,status=-1,responseChars=0,partial=true,netOk=false;
               try{
                 net=window.__AIS_WEB_SESSION__&&window.__AIS_WEB_SESSION__.getLastSafeResponse
@@ -430,7 +523,12 @@ object AiStudioSttPageBridge {
                 text=delta;
                 source=terminal?'body-delta-after-network-success':'body-delta-stable-during-partial-200';
               }
+              if(text&&text===state.previousText)state.stableText++;
+              else state.stableText=0;
+              state.previousText=text;
+              const ready=!!(state.received&&text&&state.stableText>=(transcript?1:3));
               const out={
+                ready:ready,words:ready?(state.words||[]):[],
                 ok:true,text:text,textChars:text.length,source:source,status:status,
                 responseChars:responseChars,partial:partial,networkOk:netOk,terminal:terminal,failed:failed,
                 dedicatedChars:dedicated.length,bodyDeltaChars:delta.length,

@@ -27,7 +27,7 @@ class AiStudioWebSessionR18SourceTest {
         assertTrue(activity.contains("Chế độ kết nối Gemini Live"))
         assertTrue(activity.contains("ĐĂNG NHẬP / ĐĂNG XUẤT / CHUYỂN TÀI KHOẢN"))
         assertTrue(activity.contains("Gemini API Key"))
-        assertTrue(activity.contains("Nhà cung cấp cho Mô tả video"))
+        assertTrue(activity.contains("Nhà cung cấp dịch phụ đề và mô tả video"))
         assertTrue(activity.contains("Kết nối và tự khôi phục"))
         assertTrue(activity.contains("Lời nhắc: Mô tả theo thời gian"))
         assertTrue(activity.contains("Lời nhắc: Mô tả tổng hợp"))
@@ -77,14 +77,22 @@ class AiStudioWebSessionR18SourceTest {
     }
 
     @Test
-    fun functionSpecificDefaultModelsRemainSeparate() {
+    fun liveAndTranscriptionModelsRemainSeparateFromSelectableSubtitleProvider() {
         val preferences = source("core/AppPreferences.kt")
         val catalog = source("core/AiFunctionModelCatalog.kt")
         val bootstrap = source("ui/AiStudioWebSessionR17ProductionBootstrap.kt")
         assertTrue(preferences.contains("gemini-4-live-translate"))
         assertTrue(preferences.contains("gemini-transcribe-1"))
         assertTrue(preferences.contains("gemini-transcribe-live-1"))
-        assertTrue(preferences.contains("gemini-3.5-flash-lite"))
+        assertTrue(!preferences.contains("SUBTITLE_TRANSLATE_MODEL"))
+        val route = source("network/SubtitleRoute.kt")
+        assertTrue(route.contains("settings.proxyModel"))
+        assertTrue(route.contains("settings.geminiModel"))
+        assertTrue(route.contains("AiApiEndpointRules.proxyChatEndpoint"))
+        val translation = source("service/TranslationService.kt").substringAfter("fun translateSubtitlesToVietnamese()")
+            .substringBefore("val currentCues = subtitles.snapshot()")
+        assertTrue(translation.contains("if (!route.proxy && keyStore.orderedGeminiKeys().isEmpty())"))
+        assertTrue(translation.contains("translate(keyStore.load().proxyKey.orEmpty())"))
         assertTrue(preferences.contains("gemini-3.7-flash"))
         assertTrue(catalog.contains("liveTranslate="))
         assertTrue(catalog.contains("liveTranscribe="))

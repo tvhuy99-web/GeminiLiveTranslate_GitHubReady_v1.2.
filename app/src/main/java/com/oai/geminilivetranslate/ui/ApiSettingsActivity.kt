@@ -155,25 +155,25 @@ class ApiSettingsActivity : AppCompatActivity() {
         geminiKeyFields.addView(geminiKey)
         root.addView(geminiKeyFields)
 
-        root.addView(label("Nhà cung cấp cho Mô tả video"))
+        root.addView(label("Nhà cung cấp dịch phụ đề và mô tả video"))
         providerSpinner = AccessibleSpinner(this).apply {
             adapter = ArrayAdapter(
                 this@ApiSettingsActivity,
                 android.R.layout.simple_spinner_item,
                 providerLabels,
             ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-            contentDescription = "Chọn nhà cung cấp cho Mô tả video"
+            contentDescription = "Chọn nhà cung cấp dịch phụ đề và mô tả video"
             minimumHeight = dp(48)
         }
         root.addView(providerSpinner)
 
         geminiFields = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         geminiFields.addView(modelRow(
-            title = "Model Gemini cho Mô tả video",
+            title = "Model Gemini",
             onLoad = { fetchModels(AiApiSettingsStore.PROVIDER_GEMINI) },
         ))
         geminiModel = edit("Ví dụ: gemini-3.7-flash").apply {
-            contentDescription = "Model Gemini cho Mô tả video"
+            contentDescription = "Model Gemini"
         }
         geminiFields.addView(geminiModel)
         root.addView(geminiFields)
@@ -190,11 +190,11 @@ class ApiSettingsActivity : AppCompatActivity() {
         }
         proxyFields.addView(proxyKey)
         proxyFields.addView(modelRow(
-            title = "Model OpenAI-compatible cho Mô tả video",
+            title = "Model OpenAI-compatible",
             onLoad = { fetchModels(AiApiSettingsStore.PROVIDER_OPENAI) },
         ))
         proxyModel = edit("Nhập model").apply {
-            contentDescription = "Model OpenAI-compatible cho Mô tả video"
+            contentDescription = "Model OpenAI-compatible"
         }
         proxyFields.addView(proxyModel)
         proxyFields.addView(label("Nhiệt độ Proxy (0.0 - 2.0)"))

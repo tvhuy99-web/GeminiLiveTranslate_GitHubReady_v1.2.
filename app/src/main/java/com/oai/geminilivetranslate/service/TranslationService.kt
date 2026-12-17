@@ -49,6 +49,7 @@ import com.oai.geminilivetranslate.network.GeminiFileTranscribeClient
 import com.oai.geminilivetranslate.network.GeminiLiveClient
 import com.oai.geminilivetranslate.network.GeminiVideoDescriptionClient
 import com.oai.geminilivetranslate.network.OpenAiCompatibleVideoDescriptionClient
+import com.oai.geminilivetranslate.network.SubtitleRoute
 import com.oai.geminilivetranslate.network.SubtitleTranslationClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -813,9 +814,14 @@ class TranslationService : LifecycleService() {
             return
         }
 
-        if (keyStore.orderedGeminiKeys().isEmpty()) {
-            logger.log(1, "SubtitleTranslate", "Không thể dịch vì chưa có API Key")
-            updateState { it.copy(status = "Chưa có API Key để dịch phụ đề") }
+        val route = try {
+            SubtitleRoute(AiApiSettingsStore(this).load())
+        } catch (error: IllegalArgumentException) {
+            updateState { it.copy(status = error.message ?: "Cấu hình dịch phụ đề không hợp lệ") }
+            return
+        }
+        if (!route.proxy && keyStore.orderedGeminiKeys().isEmpty()) {
+            updateState { it.copy(status = "Chưa có Gemini API Key để dịch phụ đề") }
             return
         }
 
@@ -825,11 +831,12 @@ class TranslationService : LifecycleService() {
         logger.log(
             2,
             "SubtitleTranslate",
-            "Bắt đầu tác vụ UI model=${AppPreferences.SUBTITLE_TRANSLATE_MODEL} cues=${sourceCues.size} chars=$sourceChars signature=$sourceSignature",
+            "Bắt đầu tác vụ UI provider=${route.provider} model=${route.model} cues=${sourceCues.size} chars=$sourceChars signature=$sourceSignature",
         )
         DiagnosticContext.updateAll(
             mapOf(
-                "subtitleTranslate.model" to AppPreferences.SUBTITLE_TRANSLATE_MODEL,
+                "subtitleTranslate.provider" to route.provider,
+                "subtitleTranslate.model" to route.model,
                 "subtitleTranslate.cues" to sourceCues.size,
                 "subtitleTranslate.sourceChars" to sourceChars,
                 "subtitleTranslate.sourceSignature" to sourceSignature,
@@ -848,21 +855,30 @@ class TranslationService : LifecycleService() {
         subtitleTranslationJob?.cancel()
         subtitleTranslationJob = serviceScope.launch(Dispatchers.IO) {
             try {
-                val result = runWithGeminiKeyFailover("dịch phụ đề") { candidateKey, keyIndex, keyCount ->
+                fun translate(key: String): SubtitleTranslationClient.Result {
                     val client = SubtitleTranslationClient(
-                        apiKey = candidateKey,
+                        route = route,
+                        apiKey = key,
                         logger = logger,
                         includeTranscriptInLogs = settings.logIncludeTranscript,
                     )
-                    try {
-                        if (keyIndex > 0) {
-                            updateState { it.copy(status = "Đang thử API Key ${keyIndex + 1}/$keyCount để dịch phụ đề...") }
-                        }
+                    return try {
                         client.translate(sourceCues)
                     } finally {
                         client.close()
                     }
                 }
+                val result = if (route.proxy) {
+                    translate(keyStore.load().proxyKey.orEmpty())
+                } else {
+                    runWithGeminiKeyFailover("dịch phụ đề") { candidateKey, keyIndex, keyCount ->
+                        if (keyIndex > 0) {
+                            updateState { it.copy(status = "Đang thử API Key ${keyIndex + 1}/$keyCount để dịch phụ đề...") }
+                        }
+                        translate(candidateKey)
+                    }
+                }
+                if (!isActive) return@launch
                 val currentCues = subtitles.snapshot()
                 val currentSignature = subtitleSignature(currentCues)
                 if (currentSignature != sourceSignature || currentCues.size != sourceCues.size) {

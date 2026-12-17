@@ -314,7 +314,6 @@ class AppPreferences(context: Context) {
         const val VIDEO_DESCRIPTION_LIVE = "live"
         const val TRANSCRIBE_FILE_MODEL = "gemini-transcribe-1"
         const val TRANSCRIBE_LIVE_MODEL = "gemini-transcribe-live-1"
-        const val SUBTITLE_TRANSLATE_MODEL = "gemini-3.5-flash-lite"
         const val VIDEO_DESCRIPTION_MODEL = "gemini-3.7-flash"
     }
 }

@@ -1,18 +1,16 @@
 package com.oai.geminilivetranslate.network
 
 import android.os.SystemClock
-import com.oai.geminilivetranslate.core.AppPreferences
 import com.oai.geminilivetranslate.core.SessionLogger
 import com.oai.geminilivetranslate.core.SubtitleStore
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-class SubtitleTranslationClient(
+internal class SubtitleTranslationClient(
+    private val route: SubtitleRoute,
     private val apiKey: String,
     private val logger: SessionLogger,
     private val includeTranscriptInLogs: Boolean,
@@ -41,13 +39,14 @@ class SubtitleTranslationClient(
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .callTimeout(route.timeoutMs, TimeUnit.MILLISECONDS)
+        .followRedirects(!route.proxy)
+        .readTimeout(route.timeoutMs, TimeUnit.MILLISECONDS)
         .writeTimeout(0, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
     fun translate(cues: List<SubtitleStore.Cue>): Result {
-        require(apiKey.isNotBlank()) { "API Key đang trống" }
         require(cues.isNotEmpty()) { "Chưa có phụ đề để dịch" }
 
         val startedAt = SystemClock.elapsedRealtime()
@@ -65,23 +64,12 @@ class SubtitleTranslationClient(
             }
         }
         val prompt = buildPrompt(payload)
-        val schema = buildSchema()
-        val requestJson = JSONObject()
-            .put("model", AppPreferences.SUBTITLE_TRANSLATE_MODEL)
-            .put("store", false)
-            .put("input", prompt)
-            .put(
-                "response_format",
-                JSONObject()
-                    .put("type", "text")
-                    .put("mime_type", "application/json")
-                    .put("schema", schema)
-            )
+        val requestJson = route.body(prompt, buildSchema())
 
         logger.log(
             2,
             TAG,
-            "Bắt đầu dịch toàn bộ phụ đề model=${AppPreferences.SUBTITLE_TRANSLATE_MODEL} cues=${cues.size} sourceChars=$sourceChars sourceWords=$sourceWords promptChars=${prompt.length} requestChars=${requestJson.toString().length} structuredOutput=true store=false",
+            "Bắt đầu dịch toàn bộ phụ đề provider=${route.provider} model=${route.model} cues=${cues.size} sourceChars=$sourceChars sourceWords=$sourceWords promptChars=${prompt.length} requestChars=${requestJson.toString().length}",
         )
         if (includeTranscriptInLogs) {
             logger.log(
@@ -96,11 +84,11 @@ class SubtitleTranslationClient(
             val attemptStartedAt = SystemClock.elapsedRealtime()
             try {
                 logger.log(2, TAG, "Gửi request attempt=$attempt/$MAX_ATTEMPTS")
-                val interaction = createAndAwait(requestJson, attempt)
+                val interaction = if (route.proxy) proxyTranslation(requestJson, attempt) else createAndAwait(requestJson, attempt)
                 val outputText = extractOutputText(interaction.root)
                 val usage = interaction.root.optJSONObject("usage")
-                val inputTokens = usage?.optInt("total_input_tokens", 0) ?: 0
-                val outputTokens = usage?.optInt("total_output_tokens", 0) ?: 0
+                val inputTokens = usage?.optInt(if (route.proxy) "prompt_tokens" else "total_input_tokens", 0) ?: 0
+                val outputTokens = usage?.optInt(if (route.proxy) "completion_tokens" else "total_output_tokens", 0) ?: 0
                 val thoughtTokens = usage?.optInt("total_thought_tokens", 0) ?: 0
                 val totalTokens = usage?.optInt("total_tokens", 0) ?: 0
 
@@ -131,7 +119,8 @@ class SubtitleTranslationClient(
                     totalTokens = totalTokens,
                 )
             } catch (error: Throwable) {
-                if (GeminiApiErrorClassifier.requiresKeyFailover(error)) throw error
+                if (!route.proxy && GeminiApiErrorClassifier.requiresKeyFailover(error)) throw error
+                if (route.proxy && requestJson.optBoolean("stream")) requestJson.put("stream", false)
                 lastError = error
                 logger.log(
                     if (attempt < MAX_ATTEMPTS) 1 else 0,
@@ -150,19 +139,25 @@ class SubtitleTranslationClient(
         client.connectionPool.evictAll()
     }
 
+    private fun proxyTranslation(body: JSONObject, attempt: Int): InteractionResult {
+        val start = SystemClock.elapsedRealtime()
+        val request = route.request(body, apiKey)
+        val output = client.newCall(request).execute().use { response ->
+            logger.log(if (response.isSuccessful) 2 else 0, TAG,
+                "Proxy POST attempt=$attempt HTTP=${response.code} stream=${body.optBoolean("stream")}")
+            check(response.isSuccessful) { "OpenAI-compatible HTTP ${response.code}" }
+            ProxySubtitleResponse.parse(response.body?.string().orEmpty())
+        }
+        val root = JSONObject().put("output_text", output.text).put("usage", output.usage)
+        return InteractionResult(root, output.id, SystemClock.elapsedRealtime() - start)
+    }
+
     private fun createAndAwait(
         requestJson: JSONObject,
         attempt: Int,
     ): InteractionResult {
         val startedAt = SystemClock.elapsedRealtime()
-        val requestBody = requestJson.toString().toRequestBody(JSON_MEDIA)
-        val request = Request.Builder()
-            .url(INTERACTIONS_ENDPOINT)
-            .header("x-goog-api-key", apiKey)
-            .header("Content-Type", "application/json")
-            .post(requestBody)
-            .build()
-
+        val request = route.request(requestJson, apiKey)
         var root = client.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             val requestId = response.header("x-request-id")
@@ -199,7 +194,7 @@ class SubtitleTranslationClient(
             Thread.sleep(POLL_INTERVAL_MS)
             val pollStartedAt = SystemClock.elapsedRealtime()
             val pollRequest = Request.Builder()
-                .url("$INTERACTIONS_ENDPOINT/${id.substringAfterLast('/')}")
+                .url("${SubtitleRoute.INTERACTIONS_ENDPOINT}/${id.substringAfterLast('/')}")
                 .header("x-goog-api-key", apiKey)
                 .get()
                 .build()
@@ -397,11 +392,8 @@ ${payload}
 
     companion object {
         private const val TAG = "SubtitleTranslate"
-        private const val INTERACTIONS_ENDPOINT =
-            "https://generativelanguage.googleapis.com/v1beta/interactions"
         private const val MAX_ATTEMPTS = 2
         private const val MAX_POLLS = 120
         private const val POLL_INTERVAL_MS = 1_000L
-        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     }
 }

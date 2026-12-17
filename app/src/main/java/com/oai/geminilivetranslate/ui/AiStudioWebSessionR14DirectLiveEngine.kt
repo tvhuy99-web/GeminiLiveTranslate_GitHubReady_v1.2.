@@ -185,25 +185,27 @@ object AiStudioWebSessionR14DirectLiveEngine {
               releaseScreenTurnIfIdle();
               if(state.screenHeartbeatEnabled&&state.screenSetupComplete&&state.screenHeartbeatPending&&!state.screenTurnInFlight&&state.screenHeartbeatText&&(!isBytes||encoder)){
                 try{
-                  const sp=new URLSearchParams(txt);
-                  const cnt=sp.get('count')||'';
-                  const ofs=sp.get('ofs')||'';
-                  let slot=-1;
-                  for(let i=0;i<60;i++){
-                    const di=sp.get('req'+i+'___data__');
-                    if(!di)break;
-                    if(di.indexOf('audio/pcm')>=0||di.indexOf('audio\/pcm')>=0){slot=i;break;}
+                  const parts=txt.split('&');
+                  let cnt='',ofs='',slot=-1,partIdx=-1;
+                  for(let j=0;j<parts.length;j++){
+                    const seg=parts[j];
+                    if(seg.indexOf('count=')===0){cnt=seg.slice(6);continue;}
+                    if(seg.indexOf('ofs=')===0){ofs=seg.slice(4);continue;}
+                    if(partIdx<0&&/^req\d+___data__=/.test(seg)&&(seg.indexOf('audio%2Fpcm')>=0||seg.indexOf('audio/pcm')>=0)){
+                      const m=seg.match(/^req(\d+)___data__=/);
+                      if(m){slot=Number(m[1]);partIdx=j;}
+                    }
                   }
-                  if(slot>=0){
-                    sp.set('req'+slot+'___data__',JSON.stringify([null,null,state.screenHeartbeatText]));
-                    const rebuilt=sp.toString();
+                  if(partIdx>=0){
+                    parts[partIdx]='req'+slot+'___data__='+encodeURIComponent(JSON.stringify([null,null,state.screenHeartbeatText]));
+                    const rebuilt=parts.join('&');
                     outChunk=isBytes?encoder.encode(rebuilt):rebuilt;
                     state.screenHeartbeatPending=false;
                     state.screenTurnInFlight=true;
                     state.lastScreenHeartbeatAt=Date.now();
                     state.screenHeartbeatsInjected++;
                     state.streamHeartbeatsInjected++;
-                    emit('STREAM_HEARTBEAT_INJECTED',{count:state.streamHeartbeatsInjected,reqIndex:slot,batchCount:cnt,ofs:ofs,textChars:state.screenHeartbeatText.length,bytesBefore:bytes,bytesAfter:isBytes?outChunk.byteLength:outChunk.length});
+                    emit('STREAM_HEARTBEAT_INJECTED',{count:state.streamHeartbeatsInjected,reqIndex:slot,batchCount:cnt,ofs:ofs,textChars:state.screenHeartbeatText.length,bytesBefore:bytes,bytesAfter:isBytes?outChunk.byteLength:outChunk.length,enc:'uri'});
                   }
                 }catch(e){
                   state.screenHeartbeatProtocolErrors++;
@@ -550,6 +552,18 @@ object AiStudioWebSessionR14DirectLiveEngine {
           logInteractionReqShape(fb,'fetch:'+wrapMeta,fm);
         }
         const promise=nextInit===undefined?nativeFetch.call(this,nextInput):nativeFetch.call(this,nextInput,nextInit);
+        if(isInteractionBidi(rawUrl)&&(wrapMeta==='init-wrapped'||wrapMeta==='req-wrapped')&&promise&&typeof promise.then==='function'){
+          promise.then(function(res){
+            try{
+              const st=Number(res&&res.status||0);
+              if(st>=400||state.streamHeartbeatsInjected<=2){
+                emit('STREAM_FETCH_STATUS',{status:st,ok:!!(res&&res.ok),wrap:wrapMeta,injects:state.streamHeartbeatsInjected});
+              }
+            }catch(_){}
+          },function(err){
+            try{emit('STREAM_FETCH_STATUS',{status:-1,ok:false,wrap:wrapMeta,err:String(err&&err.message||err||'').slice(0,160)});}catch(_){}
+          });
+        }
         if(rewritten&&(rewritten.replaced>0||rewritten.heartbeatInjected>0)&&promise&&typeof promise.then==='function'){
           promise.then(function(res){
             try{

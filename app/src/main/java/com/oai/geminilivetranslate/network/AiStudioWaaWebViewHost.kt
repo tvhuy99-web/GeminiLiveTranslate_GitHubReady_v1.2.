@@ -868,6 +868,7 @@ internal class AiStudioWaaWebViewHost(
                         "WAA_WEBVIEW_ENV inner=${payload.optInt("innerW")}x${payload.optInt("innerH")} " +
                             "outer=${payload.optInt("outerW")}x${payload.optInt("outerH")} " +
                             "dpr=${payload.optDouble("dpr", 0.0)} iframes=${payload.optInt("iframes")} " +
+                            "iframeInfo=[${payload.optString("iframeInfo").take(220)}] " +
                             "hasBotguard=${payload.optBoolean("hasBotguard", false)}",
                     )
                 }
@@ -1165,13 +1166,20 @@ internal class AiStudioWaaWebViewHost(
   async function bootProgram(globalName,program,hash){
     const t0=Date.now();
     try{
+      const ifrList=(document&&document.querySelectorAll)?Array.from(document.querySelectorAll('iframe')):[];
+      const ifrInfo=ifrList.slice(0,3).map(function(f){
+        let bg=false;
+        try{bg=!!(f.contentWindow&&f.contentWindow[globalName]&&typeof f.contentWindow[globalName].a==='function');}catch(_){}
+        return (f.src||'about:blank').slice(0,60)+'(bg='+bg+')';
+      }).join(';');
       emit('WAA_WEBVIEW_ENV',{
         innerW:window.innerWidth||0,
         innerH:window.innerHeight||0,
         outerW:window.outerWidth||0,
         outerH:window.outerHeight||0,
         dpr:window.devicePixelRatio||0,
-        iframes:(document&&document.querySelectorAll)?document.querySelectorAll('iframe').length:0,
+        iframes:ifrList.length,
+        iframeInfo:ifrInfo,
         hasBotguard:!!(window[globalName]&&typeof window[globalName].a==='function')
       });
       const vm=window[globalName];

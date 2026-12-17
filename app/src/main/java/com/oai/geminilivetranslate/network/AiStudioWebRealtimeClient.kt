@@ -5,6 +5,8 @@ import android.util.Base64
 import com.oai.geminilivetranslate.GeminiTranslateApp
 import com.oai.geminilivetranslate.core.SessionLogger
 import okhttp3.OkHttpClient
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -170,6 +172,8 @@ internal class AiStudioWebRealtimeClient(
                 authSnapshot = authSnapshot,
                 timeoutMs = 22_000L,
             )
+            if (closed.get()) return
+            runWaaAndCatalogProbeOnce(host, authSnapshot)
             if (closed.get()) return
 
             // 6. Connect pure Kotlin/OkHttp WebChannel (Handshake + Backchannel + Forward POST)
@@ -597,10 +601,116 @@ internal class AiStudioWebRealtimeClient(
         }
     }
 
+    private fun runWaaAndCatalogProbeOnce(
+        host: AiStudioWaaWebViewHost,
+        auth: AiStudioSessionAuthProvider.AuthSnapshot,
+    ) {
+        if (!probeCompleted.compareAndSet(false, true)) return
+        val baseHeaders = LinkedHashMap<String, String>().apply {
+            put("Authorization", auth.freshAuthorizationHeader())
+            put("Content-Type", "application/json+protobuf")
+            put("X-Goog-Api-Key", auth.apiKey)
+            put("X-Goog-AuthUser", auth.authUser)
+            put("X-User-Agent", "grpc-web-javascript/0.1")
+            if (auth.visitId.isNotBlank()) put("X-Aistudio-Visit-Id", auth.visitId)
+            if (auth.ext519733851Bin.isNotBlank()) put("X-Goog-Ext-519733851-Bin", auth.ext519733851Bin)
+        }
+
+        // Probe A: ListModels to inspect bidiGenerateContent models, accessModes, and voices for this account
+        runCatching {
+            val res = host.wcFetchText(
+                method = "POST",
+                url = "https://alkalimakersuite-pa.clients6.google.com/\$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/ListModels",
+                headers = baseHeaders,
+                body = "[]",
+                timeoutMs = 15_000L,
+            )
+            if (res.status == 200) {
+                val root = JSONArray(res.body)
+                val rows = root.optJSONArray(0)
+                val total = rows?.length() ?: 0
+                val bidiSummaries = ArrayList<String>()
+                for (i in 0 until total) {
+                    val row = rows?.optJSONArray(i) ?: continue
+                    val methods = row.optJSONArray(7) ?: continue
+                    var hasBidi = false
+                    for (j in 0 until methods.length()) {
+                        if (methods.optString(j) == "bidiGenerateContent") {
+                            hasBidi = true
+                            break
+                        }
+                    }
+                    if (!hasBidi) continue
+                    val id = row.optString(0).removePrefix("models/")
+                    val access = row.optJSONArray(82)?.toString() ?: "[]"
+                    val defVoice = row.optJSONArray(88)?.optString(0).orEmpty()
+                    val voicesArr = row.optJSONArray(65)
+                    val voiceCount = voicesArr?.length() ?: 0
+                    val sampleVoices = ArrayList<String>()
+                    for (k in 0 until minOf(voiceCount, 5)) {
+                        val vItem = voicesArr?.opt(k)
+                        val vName = when (vItem) {
+                            is JSONArray -> vItem.optString(0)
+                            is String -> vItem
+                            else -> ""
+                        }
+                        if (vName.isNotBlank()) sampleVoices.add(vName)
+                    }
+                    bidiSummaries.add(
+                        "$id(access=$access,defVoice=$defVoice,voices=$voiceCount:[${sampleVoices.joinToString(",")}])",
+                    )
+                }
+                logger.log(
+                    2,
+                    TAG,
+                    "DIAG_LIST_MODELS_OK total=$total bidiCount=${bidiSummaries.size} " +
+                        "bidi=[${bidiSummaries.joinToString("; ").take(1200)}]",
+                )
+            } else {
+                logger.log(
+                    1,
+                    TAG,
+                    "DIAG_LIST_MODELS_FAIL status=${res.status} body=${res.body.take(300)}",
+                )
+            }
+        }.onFailure { err ->
+            logger.log(1, TAG, "DIAG_LIST_MODELS_ERR err=${err.message}")
+        }
+
+        // Probe B: GenerateTitle with WAA proof to test whether our BotGuard proof itself is accepted
+        runCatching {
+            val probeProof = host.sign("hello")
+            val reqBody = JSONArray()
+                .put("hello")
+                .put(JSONObject.NULL)
+                .put(probeProof)
+                .toString()
+            val titleHeaders = LinkedHashMap(baseHeaders).apply {
+                put("Authorization", auth.freshAuthorizationHeader())
+            }
+            val res = host.wcFetchText(
+                method = "POST",
+                url = "https://alkalimakersuite-pa.clients6.google.com/\$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GenerateTitle",
+                headers = titleHeaders,
+                body = reqBody,
+                timeoutMs = 15_000L,
+            )
+            logger.log(
+                2,
+                TAG,
+                "DIAG_WAA_PROOF_PROBE status=${res.status} proofLen=${probeProof.length} " +
+                    "extBinLen=${auth.ext519733851Bin.length} body=${res.body.take(260)}",
+            )
+        }.onFailure { err ->
+            logger.log(1, TAG, "DIAG_WAA_PROOF_PROBE_ERR err=${err.message}")
+        }
+    }
+
     companion object {
         const val VERSION = "2026-12-17-direct-webchannel-bidi-v1"
         private const val TAG = "AiStudioDirectLive"
         private const val SCREEN_HEARTBEAT_MIN_INTERVAL_MS = 2_500L
         private const val STALE_TURN_RESET_MS = 15_000L
+        private val probeCompleted = AtomicBoolean(false)
     }
 }

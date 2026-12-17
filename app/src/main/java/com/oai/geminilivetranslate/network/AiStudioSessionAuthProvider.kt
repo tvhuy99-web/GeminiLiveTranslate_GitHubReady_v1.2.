@@ -33,6 +33,7 @@ internal object AiStudioSessionAuthProvider {
         val visitId: String,
         val g1Tier: String?,
         val userAgent: String,
+        val ext519733851Bin: String? = null,
     ) {
         /**
          * Generates a fresh 3-part `SAPISIDHASH` Authorization header with the current Unix

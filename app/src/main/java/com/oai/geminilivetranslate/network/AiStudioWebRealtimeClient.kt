@@ -160,6 +160,7 @@ internal class AiStudioWebRealtimeClient(
                 visitId = sniffed.visitId,
                 g1Tier = resolvedTier,
                 userAgent = sniffed.userAgent,
+                ext519733851Bin = sniffed.ext519733851Bin,
             )
 
             // 5. Initialize WAA/BotGuard VM (OkHttp challenge/JS fetch + WebView evaluateJavascript)

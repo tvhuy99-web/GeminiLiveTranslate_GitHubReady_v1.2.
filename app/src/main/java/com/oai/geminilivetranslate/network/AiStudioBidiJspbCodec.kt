@@ -96,13 +96,13 @@ internal object AiStudioBidiJspbCodec {
             setSlot(setup, 2, content)
         }
 
-        // Field 7 (index 6): sessionResumption
-        val resumption = JSONArray()
+        // Field 7 (index 6): sessionResumption — Live conversation uses [] when no token; Live Translate omits when no token
         val token = spec.resumptionToken?.trim()
         if (!token.isNullOrEmpty()) {
-            resumption.put(token)
+            setSlot(setup, 6, JSONArray().put(token))
+        } else if (spec.profile == LiveProfile.SCREEN_DESCRIPTION) {
+            setSlot(setup, 6, JSONArray())
         }
-        setSlot(setup, 6, resumption)
 
         // Field 8 (index 7): contextWindowCompression — omitted for Live Translate per protocol spec
         if (spec.profile != LiveProfile.TRANSLATE) {

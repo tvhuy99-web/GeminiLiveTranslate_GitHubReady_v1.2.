@@ -6,7 +6,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.View
 import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -58,6 +60,7 @@ internal class AiStudioWaaWebViewHost(
         val authUser: String,
         val g1Tier: String?,
         val userAgent: String,
+        val ext519733851Bin: String?,
     )
 
     data class WaaChallenge(
@@ -83,6 +86,7 @@ internal class AiStudioWaaWebViewHost(
     @Volatile private var sniffedVisitId: String = ""
     @Volatile private var sniffedAuthUser: String = "0"
     @Volatile private var sniffedG1Tier: String? = null
+    @Volatile private var sniffedExt519733851Bin: String = cachedExt519733851Bin
     @Volatile private var sniffedWaaRequestKey: String = ""
     @Volatile private var pageLoaded = false
 
@@ -90,6 +94,7 @@ internal class AiStudioWaaWebViewHost(
     private val ignoredHostsLogged = ConcurrentHashMap.newKeySet<String>()
     private val makerSuiteKeyLatch = CountDownLatch(if (cachedMakerSuiteKey.isNotEmpty()) 0 else 1)
     private val waaKeyLatch = CountDownLatch(if (cachedWaaKey.isNotEmpty()) 0 else 1)
+    private val extBinLatch = CountDownLatch(if (cachedExt519733851Bin.isNotEmpty()) 0 else 1)
     private val pageLoadedLatch = CountDownLatch(1)
     private val vmReadyLatch = CountDownLatch(1)
     private val vmErrorRef = AtomicReference<String?>(null)
@@ -158,6 +163,9 @@ internal class AiStudioWaaWebViewHost(
         if (!pageLoaded) {
             pageLoadedLatch.await(remainingMs().coerceAtMost(5_000L), TimeUnit.MILLISECONDS)
         }
+        if (sniffedExt519733851Bin.isBlank()) {
+            extBinLatch.await(remainingMs().coerceAtMost(4_000L), TimeUnit.MILLISECONDS)
+        }
 
         val elapsed = SystemClock.elapsedRealtime() - startedAt
         if (!gotMakerSuite || sniffedMakerSuiteKey.isBlank()) {
@@ -188,7 +196,7 @@ internal class AiStudioWaaWebViewHost(
                 "makerSuiteKey=${AiStudioSessionAuthProvider.maskKey(sniffedMakerSuiteKey)} " +
                 "waaHost=$sniffedWaaHost waaKey=${AiStudioSessionAuthProvider.maskKey(sniffedWaaKey)} " +
                 "visitId=${visitId.take(8)}... authUser=$sniffedAuthUser sniffedTier=${sniffedG1Tier ?: "none"} " +
-                "uaLen=${userAgent.length}",
+                "extBinLen=${sniffedExt519733851Bin.length} uaLen=${userAgent.length}",
         )
         return SniffedConfig(
             apiKey = sniffedMakerSuiteKey,
@@ -197,6 +205,7 @@ internal class AiStudioWaaWebViewHost(
             authUser = sniffedAuthUser,
             g1Tier = sniffedG1Tier,
             userAgent = userAgent,
+            ext519733851Bin = sniffedExt519733851Bin.ifBlank { null },
         )
     }
 
@@ -476,6 +485,7 @@ internal class AiStudioWaaWebViewHost(
         pendingSigns.clear()
         makerSuiteKeyLatch.countDown()
         waaKeyLatch.countDown()
+        extBinLatch.countDown()
         pageLoadedLatch.countDown()
         vmReadyLatch.countDown()
         main.post {
@@ -497,6 +507,7 @@ internal class AiStudioWaaWebViewHost(
         visitId: String,
         authUser: String,
         g1Tier: String,
+        ext519733851Bin: String = "",
     ) {
         val normalizedHost = host.lowercase().trim()
         if (normalizedHost.isNotEmpty() && (normalizedHost.endsWith("clients6.google.com") || normalizedHost.endsWith("googleapis.com"))) {
@@ -557,6 +568,12 @@ internal class AiStudioWaaWebViewHost(
             sniffedG1Tier = g1Tier
             logger.log(2, TAG, "TIER_SNIFFED source=$source host=$normalizedHost g1Tier=$g1Tier")
         }
+        if (ext519733851Bin.isNotEmpty() && sniffedExt519733851Bin.isBlank()) {
+            sniffedExt519733851Bin = ext519733851Bin
+            cachedExt519733851Bin = ext519733851Bin
+            logger.log(2, TAG, "EXT_BIN_SNIFFED source=$source host=$normalizedHost len=${ext519733851Bin.length}")
+            extBinLatch.countDown()
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -567,7 +584,27 @@ internal class AiStudioWaaWebViewHost(
             domStorageEnabled = true
             databaseEnabled = true
             cacheMode = WebSettings.LOAD_DEFAULT
+            loadsImagesAutomatically = true
+            allowContentAccess = true
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             mediaPlaybackRequiresUserGesture = true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                offscreenPreRaster = true
+            }
+        }
+        CookieManager.getInstance().apply {
+            setAcceptCookie(true)
+            setAcceptThirdPartyCookies(wv, true)
+        }
+        runCatching {
+            val dm = appContext.resources.displayMetrics
+            val w = dm.widthPixels.coerceAtLeast(1080)
+            val h = dm.heightPixels.coerceAtLeast(1920)
+            wv.measure(
+                View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY),
+            )
+            wv.layout(0, 0, w, h)
         }
         userAgent = wv.settings.userAgentString.orEmpty()
 
@@ -617,6 +654,7 @@ internal class AiStudioWaaWebViewHost(
                     var visitId = ""
                     var authUser = ""
                     var g1Tier = ""
+                    var extBin = ""
                     val hdrs = request.requestHeaders
                     if (!hdrs.isNullOrEmpty()) {
                         for ((k, v) in hdrs) {
@@ -625,10 +663,11 @@ internal class AiStudioWaaWebViewHost(
                                 "x-aistudio-visit-id" -> visitId = v.trim()
                                 "x-goog-authuser" -> authUser = v.trim()
                                 "x-aistudio-g1-tier" -> g1Tier = v.trim()
+                                "x-goog-ext-519733851-bin" -> extBin = v.trim()
                             }
                         }
                     }
-                    if (apiKey.isNotEmpty() || visitId.isNotEmpty() || g1Tier.isNotEmpty()) {
+                    if (apiKey.isNotEmpty() || visitId.isNotEmpty() || g1Tier.isNotEmpty() || extBin.isNotEmpty()) {
                         recordSniffedHeaders(
                             source = "native_intercept",
                             host = host,
@@ -636,6 +675,7 @@ internal class AiStudioWaaWebViewHost(
                             visitId = visitId,
                             authUser = authUser,
                             g1Tier = g1Tier,
+                            ext519733851Bin = extBin,
                         )
                     }
                 }
@@ -693,6 +733,7 @@ internal class AiStudioWaaWebViewHost(
                         visitId = payload.optString("visitId", "").trim(),
                         authUser = payload.optString("authUser", "").trim(),
                         g1Tier = payload.optString("g1Tier", "").trim(),
+                        ext519733851Bin = payload.optString("extBin", "").trim(),
                     )
                 }
 
@@ -810,6 +851,27 @@ internal class AiStudioWaaWebViewHost(
                     )
                 }
 
+                "MAKERSUITE_PAGE_XHR_OBSERVED" -> {
+                    logger.log(
+                        2,
+                        TAG,
+                        "MAKERSUITE_PAGE_XHR_OBSERVED path=${payload.optString("path").take(120)} " +
+                            "headers=[${payload.optString("headerNames").take(260)}] " +
+                            "hasExtBin=${payload.optBoolean("hasExtBin", false)}",
+                    )
+                }
+
+                "WAA_WEBVIEW_ENV" -> {
+                    logger.log(
+                        2,
+                        TAG,
+                        "WAA_WEBVIEW_ENV inner=${payload.optInt("innerW")}x${payload.optInt("innerH")} " +
+                            "outer=${payload.optInt("outerW")}x${payload.optInt("outerH")} " +
+                            "dpr=${payload.optDouble("dpr", 0.0)} iframes=${payload.optInt("iframes")} " +
+                            "hasBotguard=${payload.optBoolean("hasBotguard", false)}",
+                    )
+                }
+
                 "DIAG" -> {
                     val lvl = payload.optInt("level", 3)
                     logger.log(lvl, TAG, "JS_${payload.optString("stage")} ${payload.optString("msg").take(300)}")
@@ -831,6 +893,7 @@ internal class AiStudioWaaWebViewHost(
 
         @Volatile private var cachedMakerSuiteKey: String = ""
         @Volatile private var cachedWaaKey: String = ""
+        @Volatile private var cachedExt519733851Bin: String = ""
 
         internal fun isMakerSuiteHost(host: String): Boolean {
             val h = host.lowercase().trim()
@@ -1005,6 +1068,8 @@ internal class AiStudioWaaWebViewHost(
       out.authUser=v;interesting=true;
     }else if(k==='x-aistudio-g1-tier'){
       out.g1Tier=v;interesting=true;
+    }else if(k==='x-goog-ext-519733851-bin'){
+      out.extBin=v;interesting=true;
     }
     if(interesting){
       emit('HEADER_SNIFF',out);
@@ -1063,6 +1128,7 @@ internal class AiStudioWaaWebViewHost(
       }catch(_){}
       return origSetHeader.apply(this,arguments);
     };
+    let msXhrLogged=0;
     const origSend=XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.send=function(body){
       try{
@@ -1082,6 +1148,14 @@ internal class AiStudioWaaWebViewHost(
             reqKey:rk,
             body:bodyStr.slice(0,140)
           });
+        }else if(u.indexOf('alkalimakersuite-pa.clients6.google.com')>=0&&msXhrLogged<3){
+          msXhrLogged++;
+          const hdrs=this.__aisHdrs||[];
+          emit('MAKERSUITE_PAGE_XHR_OBSERVED',{
+            path:u.replace(/^https?:\/\/[^/]+/,'').slice(0,120),
+            headerNames:hdrs.join(','),
+            hasExtBin:hdrs.indexOf('x-goog-ext-519733851-bin')>=0
+          });
         }
       }catch(_){}
       return origSend.apply(this,arguments);
@@ -1091,6 +1165,15 @@ internal class AiStudioWaaWebViewHost(
   async function bootProgram(globalName,program,hash){
     const t0=Date.now();
     try{
+      emit('WAA_WEBVIEW_ENV',{
+        innerW:window.innerWidth||0,
+        innerH:window.innerHeight||0,
+        outerW:window.outerWidth||0,
+        outerH:window.outerHeight||0,
+        dpr:window.devicePixelRatio||0,
+        iframes:(document&&document.querySelectorAll)?document.querySelectorAll('iframe').length:0,
+        hasBotguard:!!(window[globalName]&&typeof window[globalName].a==='function')
+      });
       const vm=window[globalName];
       if(!vm||typeof vm.a!=='function'){
         throw new Error('WAA_VM_GLOBAL_MISSING name='+globalName+' type='+typeof vm);

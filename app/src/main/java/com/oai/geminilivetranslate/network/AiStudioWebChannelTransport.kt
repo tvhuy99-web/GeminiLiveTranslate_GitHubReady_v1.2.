@@ -186,7 +186,8 @@ internal class AiStudioWebChannelTransport(
             2,
             TAG,
             "HANDSHAKE_TX via=chromium_fetch rid=$rid tier=${authSnapshot.g1Tier ?: "none"} authUser=${authSnapshot.authUser} " +
-                "visitId=${authSnapshot.visitId.take(8)}... wcContentType=application/json+protobuf",
+                "visitId=${authSnapshot.visitId.take(8)}... extBinLen=${authSnapshot.ext519733851Bin?.length ?: 0} " +
+                "wcContentType=application/json+protobuf",
         )
 
         val resp = webHost.wcFetchText(
@@ -563,6 +564,9 @@ internal class AiStudioWebChannelTransport(
         headers["X-User-Agent"] = "grpc-web-javascript/0.1"
         if (!authSnapshot.g1Tier.isNullOrBlank()) {
             headers["X-AIStudio-G1-Tier"] = authSnapshot.g1Tier
+        }
+        if (!authSnapshot.ext519733851Bin.isNullOrBlank()) {
+            headers["X-Goog-Ext-519733851-Bin"] = authSnapshot.ext519733851Bin
         }
         if (!contentType.isNullOrBlank()) {
             headers["Content-Type"] = contentType

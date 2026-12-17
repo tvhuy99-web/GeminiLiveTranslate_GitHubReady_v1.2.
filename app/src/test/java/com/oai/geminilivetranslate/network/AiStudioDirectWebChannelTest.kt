@@ -55,6 +55,7 @@ class AiStudioDirectWebChannelTest {
         )
         val setup = AiStudioBidiJspbCodec.buildSetupArray(spec)
         assertEquals("models/gemini-4-live-translate", setup.getString(0))
+        assertTrue(setup.isNull(6)) // Live Translate omits sessionResumption when no token
         assertTrue(setup.isNull(7)) // Live Translate omits contextWindowCompression
 
         val genCfg = setup.getJSONArray(1)

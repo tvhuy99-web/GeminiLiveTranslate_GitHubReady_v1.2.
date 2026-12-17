@@ -563,14 +563,23 @@ class OpenAiCompatibleVideoDescriptionClient(
             maxItemSeconds = 15.0,
             toleranceSeconds = 0.10,
         )
-        if (!validation.valid) {
-            error("Kết quả mô tả theo thời gian không hợp lệ: ${validation.errors.take(6).joinToString("; ")}")
+        val usable = parsed.filter { it.text.isNotBlank() }
+        if (usable.isEmpty()) {
+            error("Không có mục mô tả theo thời gian hợp lệ nào")
         }
-        return parsed.map {
+        if (!validation.valid) {
+            logger.log(1, TAG, "Chấp nhận timeline OpenAI-compatible với ${validation.errors.size} cảnh báo (giữ ${usable.size} mục)")
+        }
+        var prevEnd = 0.0
+        return usable.mapIndexed { pos, it ->
+            val start = if (it.startSeconds.isFinite()) it.startSeconds.coerceIn(0.0, durationSeconds) else prevEnd
+            val endRaw = if (it.endSeconds.isFinite()) it.endSeconds.coerceIn(0.0, durationSeconds) else start
+            val end = if (endRaw >= start) endRaw else start
+            prevEnd = end
             GeminiVideoDescriptionClient.TimelineItem(
-                index = it.index,
-                startSeconds = it.startSeconds,
-                endSeconds = it.endSeconds,
+                index = if (it.index > 0) it.index else pos + 1,
+                startSeconds = start,
+                endSeconds = end,
                 text = it.text,
             )
         }

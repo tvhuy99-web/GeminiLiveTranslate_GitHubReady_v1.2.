@@ -59,6 +59,10 @@
             android:name=".service.LiveVideoDescriptionService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection|mediaPlayback" />
+        <service
+            android:name=".service.DubExportService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

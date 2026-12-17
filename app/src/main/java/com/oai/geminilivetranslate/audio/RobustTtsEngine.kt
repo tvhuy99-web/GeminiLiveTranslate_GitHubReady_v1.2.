@@ -65,8 +65,13 @@ class RobustTtsEngine(
     }
 
     suspend fun renderSpeech(text: String, rate: Float, pitch: Float, file: java.io.File) {
+        if (text.none { it.isLetterOrDigit() }) {
+            throw IllegalArgumentException("Bỏ qua câu phụ đề rỗng hoặc chỉ có dấu câu")
+        }
         val engine = tts ?: error("Bộ đọc chưa sẵn sàng")
-        check(ready && ttsPreferences.load().enginePackage == configuredEnginePreference)
+        check(ready && ttsPreferences.load().enginePackage == configuredEnginePreference) {
+            "Bộ đọc TTS chưa sẵn sàng hoặc đã đổi engine"
+        }
         configureVoice(engine, "vi-VN", rate, pitch)
         val id = UUID.randomUUID().toString()
         val done = kotlinx.coroutines.CompletableDeferred<Boolean>()

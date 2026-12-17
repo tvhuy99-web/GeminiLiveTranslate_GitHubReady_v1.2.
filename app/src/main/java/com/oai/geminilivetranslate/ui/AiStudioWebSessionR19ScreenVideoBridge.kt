@@ -122,7 +122,7 @@ object AiStudioWebSessionR19ScreenVideoBridge {
   function tag(el){try{return String(el&&el.tagName||'').toUpperCase();}catch(_){return '';}}
   function attr(el,name){try{return el&&el.getAttribute?safe(el.getAttribute(name)||'',180):'';}catch(_){return '';}}
   function role(el){return attr(el,'role').toLowerCase();}
-  function label(el){try{return safe([attr(el,'aria-label'),attr(el,'title'),attr(el,'data-testid'),attr(el,'name'),attr(el,'id'),safe(el&&el.textContent||'',260)].filter(Boolean).join(' '),520).toLowerCase();}catch(_){return '';}}
+  function label(el){try{return safe([attr(el,'aria-label'),attr(el,'title'),attr(el,'data-test'),attr(el,'data-test-id'),attr(el,'data-testid'),attr(el,'name'),attr(el,'id'),safe(el&&el.textContent||'',260)].filter(Boolean).join(' '),520).toLowerCase();}catch(_){return '';}}
   function interactive(el){const t=tag(el),r=role(el);return t==='BUTTON'||t==='A'||r==='button'||r==='menuitem'||r==='tab'||r==='link';}
 
   function collectDeep(){
@@ -738,6 +738,26 @@ object AiStudioWebSessionR19ScreenVideoBridge {
     if(!cameraGate(snapshot)){
       if(state.cameraGateScans===1||state.cameraGateScans%8===0)diag('CAMERA_WAIT',{scan:state.cameraScans,gateScan:state.cameraGateScans,reason:state.cameraGateReason,startAttemptSeen:state.startAttemptSeen,postStartProgress:state.postStartProgress,postStartProgressKind:state.postStartProgressKind,pageError:state.lastPageError,networkEvents:state.networkEvents,positiveNetworkEvents:state.positiveNetworkEvents,realAudioRequests:state.realAudioRequests});
       return;
+    }
+    const exactCam=[];
+    try{
+      const directCam=document.querySelector('ms-streaming-buttons button[aria-label="Camera"]');
+      if(directCam&&!(directCam.disabled||directCam.getAttribute('aria-disabled')==='true')&&visible(directCam)){
+        exactCam.push({el:directCam,score:1000,label:'ms-streaming-buttons:Camera'});
+      }else{
+        const tiles=document.querySelectorAll('button.tile__frame--action');
+        for(let t=0;t<tiles.length;t++){
+          const tl=label(tiles[t]);
+          if(!(tiles[t].disabled||tiles[t].getAttribute('aria-disabled')==='true')&&visible(tiles[t])&&(tl.indexOf('videocam')>=0||tl.indexOf('stream webcam')>=0)){
+            exactCam.push({el:tiles[t],score:800,label:'tile__frame--action:webcam'});
+            break;
+          }
+        }
+      }
+    }catch(_){}
+    if(exactCam.length){
+      state.cameraCandidates=exactCam.length;
+      if(clickBestCamera(exactCam))return;
     }
     const camera=[];
     for(let i=0;i<snapshot.interactive.length;i++){const score=cameraScore(snapshot.interactive[i]);if(score>=20)camera.push({el:snapshot.interactive[i],score:score,label:label(snapshot.interactive[i])});}

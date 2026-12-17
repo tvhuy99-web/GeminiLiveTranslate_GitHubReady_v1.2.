@@ -72,7 +72,7 @@ internal class DubExport(private val options: DubOptions) {
                 meta.release()
             }
         }
-        val active = cues.filter { it.startMs < duration }
+        val active = cues.filter { it.startMs < duration && it.text.any { ch -> ch.isLetterOrDigit() } }.sortedBy { it.startMs }
         check(active.isNotEmpty()) { "Phụ đề nằm ngoài video" }
         active.forEachIndexed { index, cue ->
             val wav = File(work, "$index.wav")
@@ -152,7 +152,7 @@ internal class DubExport(private val options: DubOptions) {
         }
 
         override fun onFlush() {
-            mixer = DubMixer(clips, options.original, options.ducked, options.voice, options.queue, inputAudioFormat.sampleRate)
+            mixer = DubMixer(clips, options.original, options.ducked, options.voice, options.queue, inputAudioFormat.sampleRate, true)
         }
 
         override fun queueInput(inputBuffer: ByteBuffer) {

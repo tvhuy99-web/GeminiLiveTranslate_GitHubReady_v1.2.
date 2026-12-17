@@ -294,8 +294,24 @@ Cấu trúc chính xác: {"text":"Bản tường thuật tổng hợp bằng ti�
             maxItemSeconds = 15.0,
             toleranceSeconds = 0.10,
         )
-        if (!validation.valid) error("Timeline AI Studio không hợp lệ: ${validation.errors.take(8).joinToString("; ")}")
-        return rules.map { GeminiVideoDescriptionClient.TimelineItem(it.index, it.startSeconds, it.endSeconds, it.text) }
+        val usable = rules.filter { it.text.isNotBlank() }
+        if (usable.isEmpty()) error("Timeline AI Studio không có mục mô tả nào")
+        if (!validation.valid) {
+            logger.log(1, TAG, "Chấp nhận timeline AI Studio với ${validation.errors.size} cảnh báo (giữ ${usable.size} mục)")
+        }
+        var prevEnd = 0.0
+        return usable.mapIndexed { pos, it ->
+            val start = if (it.startSeconds.isFinite()) it.startSeconds.coerceIn(0.0, durationSeconds) else prevEnd
+            val endRaw = if (it.endSeconds.isFinite()) it.endSeconds.coerceIn(0.0, durationSeconds) else start
+            val end = if (endRaw >= start) endRaw else start
+            prevEnd = end
+            GeminiVideoDescriptionClient.TimelineItem(
+                index = if (it.index > 0) it.index else pos + 1,
+                startSeconds = start,
+                endSeconds = end,
+                text = it.text,
+            )
+        }
     }
 
     private fun parseSummary(raw: String): String {

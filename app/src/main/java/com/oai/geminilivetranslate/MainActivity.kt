@@ -657,7 +657,7 @@ class MainActivity : AppCompatActivity() {
             audioSourceSpinner.post { spinnerReady = true }
         }
         state.selectedFileName?.let { selectFileButton.text = it }
-        startButton.text = when {
+        setStartButtonLabel(when {
             state.running && isVideoDescriptionSelected() && isVideoDescriptionSummarySelected() ->
                 "Dừng mô tả tổng hợp"
             state.running && isVideoDescriptionSelected() ->
@@ -672,16 +672,20 @@ class MainActivity : AppCompatActivity() {
             state.sourceMode == SourceMode.MICROPHONE -> "Bắt đầu thu âm"
             state.sourceMode == SourceMode.INTERNAL -> "Bắt đầu thu nội bộ"
             else -> "Bắt đầu"
-        }
+        })
         playPauseButton.text = if (state.paused) "Phát" else "Tạm dừng"
         playPauseButton.isEnabled = state.running && state.setupComplete
         updateModeUi(state.sourceMode, state.running)
         updateSubtitleActionUi(state)
     }
 
+    private fun setStartButtonLabel(label: String) {
+        binding.startButton.text = label
+        binding.startButton.contentDescription = label
+    }
+
     private fun renderLiveState(state: LiveVideoDescriptionService.UiState) = with(binding) {
-        startButton.text = if (state.running) "Dừng" else "Bắt đầu"
-        startButton.contentDescription = startButton.text
+        setStartButtonLabel(if (state.running) "Dừng" else "Bắt đầu")
         subtitleText.text = state.transcript.ifBlank { "Chưa có nội dung mô tả" }
         subtitleScroll.contentDescription = "Nội dung mô tả thời gian thực"
         if (state.transcript.isNotBlank()) {
@@ -847,7 +851,7 @@ class MainActivity : AppCompatActivity() {
             subtitlePlaybackButton.isVisible = true
             subtitlePlaybackButton.isEnabled = true
             subtitlePlaybackButton.text = "Xem video với phụ đề"
-            startButton.text = if (effectiveRunning) "Dừng" else "Bắt đầu"
+            setStartButtonLabel(if (effectiveRunning) "Dừng" else "Bắt đầu")
             return@with
         }
 
@@ -875,8 +879,9 @@ class MainActivity : AppCompatActivity() {
             micLanguageLayout.isVisible = false
             nextLanguageButton.isVisible = false
             if (!running) {
-                startButton.text =
+                setStartButtonLabel(
                     if (videoSummary) "Bắt đầu mô tả tổng hợp" else "Bắt đầu mô tả theo thời gian"
+                )
             }
             applyUiMode()
             return@with
@@ -901,7 +906,7 @@ class MainActivity : AppCompatActivity() {
         micLanguageLayout.isVisible = micMode && !transcribe
         nextLanguageButton.isVisible = micMode && !transcribe && preferences.load().micLanguages.size > 1
         if (!running) {
-            startButton.text = if (transcribe) {
+            setStartButtonLabel(if (transcribe) {
                 "Bắt đầu chép lời"
             } else {
                 when (mode) {
@@ -909,7 +914,7 @@ class MainActivity : AppCompatActivity() {
                     SourceMode.MICROPHONE -> "Bắt đầu thu âm"
                     SourceMode.INTERNAL -> "Bắt đầu thu nội bộ"
                 }
-            }
+            })
         }
         applyUiMode()
     }

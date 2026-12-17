@@ -22,6 +22,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.oai.geminilivetranslate.audio.RobustTtsEngine
+import com.oai.geminilivetranslate.service.DubExportService
 import com.oai.geminilivetranslate.core.AppPreferences
 import com.oai.geminilivetranslate.core.SessionLogger
 import com.oai.geminilivetranslate.core.SrtParser
@@ -111,35 +112,42 @@ class SubtitlePlaybackActivity : AppCompatActivity() {
             format, readerPreferences.load(), playbackSpeed, originalGain(false), originalGain(true),
             settings.translatedVolume / 100f, queueSubtitleTts, format.video && binding.burnCaptions.isChecked,
         )
-        stopPlayback(resetPosition = true)
-        setExporting(true)
         lifecycleScope.launch {
-            val work = File(cacheDir, "dub-${java.util.UUID.randomUUID()}")
-            try {
-                check(work.mkdirs()) { "Không tạo được thư mục tạm" }
-                val output = File(work, "output.${format.name.lowercase()}")
-                DubExport(options).render(this@SubtitlePlaybackActivity, source, cues, ttsEngine, work, output) {
-                    binding.exportVideoButton.text = "Đang xuất $it%"
+            val target = chooseDestination(format, outputName) ?: return@launch
+            if (source == target) {
+                val msg = "Hãy chọn tệp mới"
+                status(msg)
+                Toast.makeText(this@SubtitlePlaybackActivity, msg, Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            stopPlayback(resetPosition = true)
+            setExporting(true)
+            DubExportService.start(
+                this@SubtitlePlaybackActivity,
+                DubExportService.ExportRequest(source = source, target = target, cues = cues, options = options),
+            )
+        }
+    }
+
+    private fun observeDubExport() {
+        lifecycleScope.launch {
+            DubExportService.state.collect { exportState ->
+                if (exportState.running != exporting) {
+                    setExporting(exportState.running)
                 }
-                check(output.length() > 0) { "Tệp xuất rỗng" }
-                val target = chooseDestination(format, outputName) ?: return@launch
-                check(source != target) { "Hãy chọn tệp mới" }
-                withContext(Dispatchers.IO) {
-                    val stream = contentResolver.openOutputStream(target, "wt") ?: error("Không lưu được tệp")
-                    stream.use { out -> output.inputStream().use { it.copyTo(out) } }
+                if (exportState.running && exportState.statusText.isNotBlank()) {
+                    binding.exportVideoButton.text = exportState.statusText
                 }
-                status("Đã lưu tệp")
-                Toast.makeText(this@SubtitlePlaybackActivity, "Đã lưu tệp", Toast.LENGTH_SHORT).show()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                logger.log(0, TAG, "Xuất tệp thất bại", error)
-                val message = error.cause?.message ?: error.message ?: "Lỗi xuất tệp"
-                status(message)
-                Toast.makeText(this@SubtitlePlaybackActivity, message, Toast.LENGTH_LONG).show()
-            } finally {
-                withContext(NonCancellable + Dispatchers.IO) { work.deleteRecursively() }
-                setExporting(false)
+                val msg = exportState.lastMessage
+                if (!msg.isNullOrBlank()) {
+                    status(msg)
+                    Toast.makeText(
+                        this@SubtitlePlaybackActivity,
+                        msg,
+                        if (exportState.isError) Toast.LENGTH_LONG else Toast.LENGTH_SHORT,
+                    ).show()
+                    DubExportService.consumeLastMessage()
+                }
             }
         }
     }
@@ -187,6 +195,7 @@ class SubtitlePlaybackActivity : AppCompatActivity() {
 
         restorePreferences()
         setupUi()
+        observeDubExport()
         restoreSeedFromIntent()
         if (cues.isNotEmpty()) ensureTtsReady(false)
         logger.log(
@@ -644,7 +653,7 @@ class SubtitlePlaybackActivity : AppCompatActivity() {
             "Duck apply cue=$cueId durationMs=$durationMs original=${settings.originalVolume} factor=${settings.duckVolumeFactor}",
         )
         duckRestoreJob = lifecycleScope.launch {
-            delay(durationMs)
+            delay(durationMs + 10_000L) // Hold ducked 10s if no new subtitle arrives
             restoreDucking("timer-cue-$cueId")
         }
     }

@@ -22,6 +22,7 @@ internal class ScreenDescriptionLiveClient(
     private val listener: Listener,
     private val systemPrompt: String? = null,
     private val voiceName: String? = null,
+    private val voiceLanguage: String = "en-US",
     private val proactiveVideo: Boolean = true,
     private val model: String = GeminiScreenDescriptionLiveClient.MODEL,
 ) {
@@ -68,6 +69,36 @@ internal class ScreenDescriptionLiveClient(
                 "micInput=false apiFallback=false",
         )
         if (connectionMode == AiConnectionModeStore.MODE_AI_STUDIO) connectAiStudio() else connectApi()
+    }
+
+    fun sendAudioChunk(pcm16kMono: ByteArray): SendResult {
+        if (closed.get()) return SendResult.CLOSED
+        return when {
+            connectionMode == AiConnectionModeStore.MODE_AI_STUDIO -> when (studioBackend?.sendAudio(pcm16kMono)) {
+                GeminiLiveClient.SendResult.SENT -> SendResult.SENT
+                GeminiLiveClient.SendResult.NOT_READY -> SendResult.NOT_READY
+                GeminiLiveClient.SendResult.BACKPRESSURED -> SendResult.BACKPRESSURED
+                GeminiLiveClient.SendResult.CLOSED -> SendResult.CLOSED
+                GeminiLiveClient.SendResult.FAILED -> SendResult.FAILED
+                null -> SendResult.NOT_READY
+            }
+            duplexApiBackend != null -> when (duplexApiBackend?.sendAudioChunk(pcm16kMono)) {
+                GeminiLiveDuplexScreenClient.SendResult.SENT -> SendResult.SENT
+                GeminiLiveDuplexScreenClient.SendResult.NOT_READY -> SendResult.NOT_READY
+                GeminiLiveDuplexScreenClient.SendResult.BACKPRESSURED -> SendResult.BACKPRESSURED
+                GeminiLiveDuplexScreenClient.SendResult.CLOSED -> SendResult.CLOSED
+                GeminiLiveDuplexScreenClient.SendResult.FAILED -> SendResult.FAILED
+                null -> SendResult.NOT_READY
+            }
+            else -> when (apiBackend?.sendAudioChunk(pcm16kMono)) {
+                GeminiScreenDescriptionLiveClient.SendResult.SENT -> SendResult.SENT
+                GeminiScreenDescriptionLiveClient.SendResult.NOT_READY -> SendResult.NOT_READY
+                GeminiScreenDescriptionLiveClient.SendResult.BACKPRESSURED -> SendResult.BACKPRESSURED
+                GeminiScreenDescriptionLiveClient.SendResult.CLOSED -> SendResult.CLOSED
+                GeminiScreenDescriptionLiveClient.SendResult.FAILED -> SendResult.FAILED
+                null -> SendResult.NOT_READY
+            }
+        }
     }
 
     fun sendVideoFrame(jpeg: ByteArray, diagnosticFrameId: Long = 0L): SendResult {
@@ -140,6 +171,7 @@ internal class ScreenDescriptionLiveClient(
                 },
                 systemPrompt = systemPrompt,
                 voiceName = voiceName,
+                voiceLanguage = voiceLanguage,
             )
             duplexApiBackend = duplex
             duplex.connect()

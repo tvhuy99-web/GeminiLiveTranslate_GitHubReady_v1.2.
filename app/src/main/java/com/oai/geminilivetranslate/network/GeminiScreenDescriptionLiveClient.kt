@@ -225,6 +225,14 @@ internal class GeminiScreenDescriptionLiveClient(
      * with its text heartbeat. If the model is still speaking or the socket is rotating, only the
      * newest local frame is kept. There is intentionally no audio-input method in this client.
      */
+    fun sendAudioChunk(pcm16kMono: ByteArray): SendResult {
+        if (explicitlyClosed.get()) return SendResult.CLOSED
+        if (!setupComplete.get()) return SendResult.NOT_READY
+        if (goAwayRequested.get()) return SendResult.NOT_READY
+        if (pcm16kMono.isEmpty()) return SendResult.SENT
+        return sendRealtimePayload(createAudioMessage(pcm16kMono), dropOnBackpressure = true)
+    }
+
     fun sendVideoFrame(jpeg: ByteArray): SendResult {
         if (jpeg.isEmpty()) return SendResult.SENT
         if (explicitlyClosed.get()) return SendResult.CLOSED
@@ -587,6 +595,15 @@ internal class GeminiScreenDescriptionLiveClient(
                 )
             }
             return JSONObject().put("setup", setup).toString()
+        }
+
+        internal fun createAudioMessage(pcm16kMono: ByteArray): String {
+            val audio = JSONObject()
+                .put("mimeType", "audio/pcm;rate=16000")
+                .put("data", Base64.getEncoder().encodeToString(pcm16kMono))
+            return JSONObject()
+                .put("realtimeInput", JSONObject().put("audio", audio))
+                .toString()
         }
 
         internal fun createVideoMessage(jpeg: ByteArray): String {

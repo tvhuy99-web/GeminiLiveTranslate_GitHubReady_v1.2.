@@ -71,6 +71,7 @@ internal class GeminiLiveDuplexScreenClient(
     private val audioChunks = AtomicLong(0L)
     private val keepaliveChunks = AtomicLong(0L)
     private val lastFrameSentAtMs = AtomicLong(0L)
+    private val lastAudioSentAtMs = AtomicLong(0L)
     private val activeWebSocket = AtomicReference<WebSocket?>(null)
     private val interactionIdRef = AtomicReference<String?>(null)
     private val latestPendingFrame = AtomicReference<ByteArray?>(null)
@@ -93,6 +94,24 @@ internal class GeminiLiveDuplexScreenClient(
     fun connect() {
         if (explicitlyClosed.get()) return
         openSocket(resumeInteractionId = null, reason = "initial")
+    }
+
+    fun sendAudioChunk(pcm16kMono: ByteArray): SendResult {
+        if (explicitlyClosed.get()) return SendResult.CLOSED
+        if (pcm16kMono.isEmpty()) return SendResult.SENT
+        if (!setupComplete.get()) return SendResult.NOT_READY
+        val ws = activeWebSocket.get() ?: return SendResult.NOT_READY
+        if (ws.queueSize() > maxQueuedWireBytes) return SendResult.BACKPRESSURED
+        val payload = JSONObject()
+            .put("event_type", "input.audio.append")
+            .put("data", Base64.getEncoder().encodeToString(pcm16kMono))
+            .toString()
+        return if (ws.send(payload)) {
+            lastAudioSentAtMs.set(SystemClock.elapsedRealtime())
+            SendResult.SENT
+        } else {
+            SendResult.FAILED
+        }
     }
 
     fun sendVideoFrame(jpeg: ByteArray): SendResult {
@@ -338,6 +357,7 @@ internal class GeminiLiveDuplexScreenClient(
         if (explicitlyClosed.get() || !setupComplete.get()) return
         val ws = activeWebSocket.get() ?: return
         if (ws.queueSize() > maxQueuedWireBytes) return
+        if (SystemClock.elapsedRealtime() - lastAudioSentAtMs.get() < KEEPALIVE_INTERVAL_MS) return
         val ok = ws.send(SILENCE_KEEPALIVE_JSON)
         if (ok) {
             val count = keepaliveChunks.incrementAndGet()

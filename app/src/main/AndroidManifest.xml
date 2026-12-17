@@ -58,7 +58,7 @@
         <service
             android:name=".service.LiveVideoDescriptionService"
             android:exported="false"
-            android:foregroundServiceType="mediaProjection|mediaPlayback" />
+            android:foregroundServiceType="mediaProjection|mediaPlayback|microphone" />
         <service
             android:name=".service.DubExportService"
             android:exported="false"

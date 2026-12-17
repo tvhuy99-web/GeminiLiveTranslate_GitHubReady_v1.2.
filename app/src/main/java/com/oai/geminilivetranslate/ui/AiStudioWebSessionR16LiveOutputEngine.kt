@@ -51,6 +51,7 @@ object AiStudioWebSessionR16LiveOutputEngine {
       const b=output();if(!b||typeof b.onAudioChunk!=='function')return false;
       b.onAudioChunk(String(mime||'audio/pcm').slice(0,120),String(data));
       state.audioChunks++;state.audioPayloadChars+=String(data).length;state.lastMime=String(mime||'audio/pcm').slice(0,120);state.lastAudioAt=Date.now();
+      try{const d=window.__AIS_LIVE_DIRECT_ENGINE__;if(d&&typeof d.onScreenAudioActivity==='function')d.onScreenAudioActivity();}catch(_){}
       if(state.audioChunks===1||state.audioChunks%25===0)diag('AUDIO_OUT',{ordinal:state.audioChunks,mime:state.lastMime,payloadChars:String(data).length,pathDepth:(path||[]).length,totalPayloadChars:state.audioPayloadChars});
       return true;
     }catch(e){state.bridgeErrors++;diag('OUTPUT_BRIDGE_ERROR',{kind:'audio',name:String(e&&e.name||'Error'),count:state.bridgeErrors});return false;}
@@ -200,6 +201,7 @@ object AiStudioWebSessionR16LiveOutputEngine {
           if(isInteraction){
             handledInteraction=true;
             state.jspbServerMessages++;
+            try{const d=window.__AIS_LIVE_DIRECT_ENGINE__;if(d&&typeof d.markInteractionMode==='function')d.markInteractionMode();}catch(_){}
             if(state.setupCompleteEvents===0){
               state.setupCompleteEvents++;
               bridgeSignal('setupComplete','true');

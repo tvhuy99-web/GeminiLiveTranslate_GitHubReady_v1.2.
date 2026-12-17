@@ -51,6 +51,11 @@ object AiStudioWebSessionR19ScreenVideoBridge {
     frameRequestErrors:0,
     heartbeatAttempts:0,
     heartbeatErrors:0,
+    proactiveVideo:false,
+    proactiveSynced:false,
+    proactiveSyncAttempts:0,
+    domHeartbeatsSent:0,
+    domHeartbeatSkips:0,
     lastNativeFrameSeq:0,
     framesQueued:0,
     framesDrawn:0,
@@ -827,6 +832,20 @@ object AiStudioWebSessionR19ScreenVideoBridge {
             heartbeatAttempted=true;state.heartbeatAttempts++;
             const h=d.queueScreenHeartbeat();
             try{heartbeatResult=safe(typeof h==='string'?h:JSON.stringify(h||{}),300);}catch(_){heartbeatResult=safe(String(h||''),300);}
+            if(typeof d.consumeDomHeartbeat==='function'){
+              const hbText=d.consumeDomHeartbeat();
+              if(hbText){
+                const domRes=sendDomChatHeartbeat(hbText);
+                if(domRes&&domRes.ok){
+                  state.domHeartbeatsSent++;
+                  if(typeof d.markDomHeartbeatSent==='function')d.markDomHeartbeatSent(domRes.via);
+                  if(state.domHeartbeatsSent<=3||state.domHeartbeatsSent%10===0)diag('DOM_HEARTBEAT_SENT',{count:state.domHeartbeatsSent,via:domRes.via,tag:domRes.tag});
+                }else{
+                  state.domHeartbeatSkips++;
+                  if(state.domHeartbeatSkips<=3)diag('DOM_HEARTBEAT_SKIP',{count:state.domHeartbeatSkips,reason:domRes&&domRes.reason||'no-composer'});
+                }
+              }
+            }
           }
         }catch(e){
           state.heartbeatErrors++;heartbeatError=safe(e&&e.message||e||'heartbeat-error',240);
@@ -844,6 +863,97 @@ object AiStudioWebSessionR19ScreenVideoBridge {
     return {ok:true,queued:true,call:call,nativeSeq:nseq,seq:seq,decodeStarts:state.frameDecodeStarts,videoTrackReady:!!(state.videoTrack&&state.videoTrack.readyState!=='ended'),cameraTransportReady:state.cameraTransportReady};
   }
 
+  function setNativeInputValue(el,value){
+    try{
+      if(el.isContentEditable){
+        el.focus();
+        el.textContent=value;
+      }else{
+        const proto=tag(el)==='TEXTAREA'?window.HTMLTextAreaElement&&window.HTMLTextAreaElement.prototype:window.HTMLInputElement&&window.HTMLInputElement.prototype;
+        const desc=proto&&Object.getOwnPropertyDescriptor(proto,'value');
+        if(desc&&typeof desc.set==='function')desc.set.call(el,value);
+        else el.value=value;
+      }
+      el.dispatchEvent(new Event('input',{bubbles:true,composed:true}));
+      el.dispatchEvent(new Event('change',{bubbles:true,composed:true}));
+      return true;
+    }catch(_){return false;}
+  }
+  function sendDomChatHeartbeat(text){
+    try{
+      const all=collectDeep().all;
+      let best=null,bestScore=-1;
+      for(let i=0;i<all.length;i++){
+        const el=all[i];if(!visible(el))continue;
+        const t=tag(el),r=role(el);
+        const isEditable=t==='TEXTAREA'||(t==='INPUT'&&(!el.type||el.type==='text'||el.type==='search'))||el.isContentEditable||r==='textbox';
+        if(!isEditable||el.disabled||el.readOnly)continue;
+        const meta=(attr(el,'placeholder')+' '+attr(el,'aria-label')+' '+attr(el,'name')+' '+attr(el,'id')+' '+attr(el,'class')).toLowerCase();
+        if(/system|instruction|api.?key|search|filter|model|voice|language/.test(meta))continue;
+        let score=10;
+        if(/type|ask|something|message|chat|prompt|send|nhập|hỏi/.test(meta))score+=50;
+        if(t==='TEXTAREA')score+=20;
+        try{const rect=el.getBoundingClientRect();if(rect.top>window.innerHeight*0.35)score+=25;}catch(_){}
+        if(score>bestScore){bestScore=score;best=el;}
+      }
+      if(!best)return {ok:false,reason:'composer-not-found'};
+      if(!setNativeInputValue(best,String(text||'')))return {ok:false,reason:'set-value-failed'};
+      let sendBtn=null,sendScore=-1;
+      let bestTop=0;try{bestTop=best.getBoundingClientRect().top;}catch(_){}
+      for(let i=0;i<all.length;i++){
+        const el=all[i];if(!visible(el))continue;
+        const t=tag(el),r=role(el);
+        if(t!=='BUTTON'&&r!=='button')continue;
+        if(el.disabled||attr(el,'aria-disabled')==='true')continue;
+        const label=(attr(el,'aria-label')+' '+safe(el.textContent||'',80)+' '+attr(el,'data-testid')+' '+attr(el,'class')).toLowerCase();
+        if(!/(send|submit|run)|arrow_upward|gửi/.test(label))continue;
+        if(/stop|cancel|close|delete|clear|mic|camera|screen|video/.test(label))continue;
+        let s=20;
+        if(/send|arrow_upward|gửi/.test(label))s+=40;
+        try{const rect=el.getBoundingClientRect();if(Math.abs(rect.top-bestTop)<160)s+=30;}catch(_){}
+        if(s>sendScore){sendScore=s;sendBtn=el;}
+      }
+      if(sendBtn){
+        sendBtn.click();
+        return {ok:true,via:'send-button',tag:tag(best)};
+      }
+      best.focus();
+      best.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true,composed:true}));
+      best.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true,composed:true}));
+      return {ok:true,via:'enter-key',tag:tag(best)};
+    }catch(e){return {ok:false,reason:safe(e&&e.message||'dom-heartbeat-error',120)};}
+  }
+  function setProactiveVideo(enabled){
+    state.proactiveVideo=enabled===true;
+    state.proactiveSynced=false;
+    state.proactiveSyncAttempts=0;
+    return {ok:true,proactiveVideo:state.proactiveVideo};
+  }
+  function syncProactiveToggle(){
+    if(!state.enabled||state.proactiveSynced||state.proactiveSyncAttempts>=6)return;
+    state.proactiveSyncAttempts++;
+    try{
+      const all=collectDeep().all;
+      for(let i=0;i<all.length;i++){
+        const el=all[i];if(!visible(el))continue;
+        const t=tag(el),r=role(el);
+        const isToggle=(t==='INPUT'&&el.type==='checkbox')||r==='switch'||t==='MAT-SLIDE-TOGGLE';
+        if(!isToggle)continue;
+        const parentText=el.parentElement?safe(el.parentElement.textContent||'',120):'';
+        const label=(attr(el,'aria-label')+' '+attr(el,'name')+' '+attr(el,'id')+' '+safe(el.textContent||'',80)+' '+parentText).toLowerCase();
+        if(!/proactive|chủ động/.test(label))continue;
+        const checked=(t==='INPUT'&&el.checked===true)||attr(el,'aria-checked')==='true'||(el.classList&&el.classList.contains('mat-mdc-slide-toggle-checked'));
+        if(checked!==state.proactiveVideo){
+          el.click();
+          diag('PROACTIVE_TOGGLE_SYNCED',{desired:state.proactiveVideo,changed:true,tag:t});
+        }else{
+          diag('PROACTIVE_TOGGLE_SYNCED',{desired:state.proactiveVideo,changed:false,tag:t});
+        }
+        state.proactiveSynced=true;
+        return;
+      }
+    }catch(_){}
+  }
   function configure(enabled,allowRealMicInput){
     state.enabled=enabled!==false;state.allowRealMicInput=allowRealMicInput===true;state.configuredAt=Date.now();installPageDiagnostics();installTransportDiagnostics();installMediaHooks();installWebRtcDiagnostics();if(state.enabled)ensureVideo();
     diag('CONFIG',{enabled:state.enabled,allowRealMicInput:state.allowRealMicInput,videoTrackReady:!!(state.videoTrack&&state.videoTrack.readyState!=='ended'),transport:'camera-gum',cameraBeforeStart:false,cameraAfterStartProgress:true,singleCameraClick:false,maxCameraTapAttempts:MAX_CAMERA_TAP_ATTEMPTS,displayMediaPassiveFallback:true,silentAudioWhenMicDisabled:true,pageDiagnostics:true,networkDiagnostics:true});return describe();
@@ -851,8 +961,8 @@ object AiStudioWebSessionR19ScreenVideoBridge {
   function describe(){return {ok:true,version:VERSION,enabled:state.enabled,allowRealMicInput:state.allowRealMicInput,transport:'camera-gum',cameraBeforeStart:false,cameraAfterStartProgress:true,cameraTransportReady:state.cameraTransportReady,cameraTransportReadyAgeMs:state.cameraTransportReadyAt?Date.now()-state.cameraTransportReadyAt:-1,videoTrackReady:!!(state.videoTrack&&state.videoTrack.readyState!=='ended'),masterTrackEnds:state.masterTrackEnds,videoClonesCreated:state.videoClonesCreated,videoClonesEnded:state.videoClonesEnded,gumVideoRequests:state.gumVideoRequests,gumCombinedRequests:state.gumCombinedRequests,displayRequests:state.displayRequests,realAudioRequests:state.realAudioRequests,realAudioTracks:state.realAudioTracks,realAudioErrors:state.realAudioErrors,silentAudioRequests:state.silentAudioRequests,silentAudioTracks:state.silentAudioTracks,silentAudioErrors:state.silentAudioErrors,micPermissionRequests:state.micPermissionRequests,micPermissionTimeouts:state.micPermissionTimeouts,framePushCalls:state.framePushCalls,frameRejectDisabled:state.frameRejectDisabled,frameRejectEmpty:state.frameRejectEmpty,frameRejectTooLarge:state.frameRejectTooLarge,frameRejectVideoUnavailable:state.frameRejectVideoUnavailable,frameDecodeStarts:state.frameDecodeStarts,frameDecodeSuccess:state.frameDecodeSuccess,frameRequestAttempts:state.frameRequestAttempts,frameRequestErrors:state.frameRequestErrors,heartbeatAttempts:state.heartbeatAttempts,heartbeatErrors:state.heartbeatErrors,lastNativeFrameSeq:state.lastNativeFrameSeq,framesQueued:state.framesQueued,framesDrawn:state.framesDrawn,frameErrors:state.frameErrors,staleFrameDrops:state.staleFrameDrops,cameraScans:state.cameraScans,cameraCandidates:state.cameraCandidates,cameraClicks:state.cameraClicks,cameraRetries:state.cameraRetries,maxCameraTapAttempts:MAX_CAMERA_TAP_ATTEMPTS,lastCameraClickAgeMs:state.lastCameraClickAt?Date.now()-state.lastCameraClickAt:-1,lastCameraLabel:state.lastCameraLabel,cameraGateScans:state.cameraGateScans,cameraGateReason:state.cameraGateReason,cameraBlockedByPageError:state.cameraBlockedByPageError,startAttemptSeen:state.startAttemptSeen,startObservedAgeMs:state.startObservedAt?Date.now()-state.startObservedAt:-1,postStartProgress:state.postStartProgress,postStartProgressKind:state.postStartProgressKind,postStartProgressAgeMs:state.postStartProgressAt?Date.now()-state.postStartProgressAt:-1,pageErrorCount:state.pageErrorCount,lastPageError:state.lastPageError,lastPageErrorAgeMs:state.lastPageErrorAt?Date.now()-state.lastPageErrorAt:-1,networkEvents:state.networkEvents,positiveNetworkEvents:state.positiveNetworkEvents,lastNetworkStatus:state.lastNetworkStatus,lastNetworkReadyState:state.lastNetworkReadyState,lastNetworkPath:state.lastNetworkPath,lastNetworkError:state.lastNetworkError,lastNetworkResponseError:state.lastNetworkResponseError,lastNetworkAgeMs:state.lastNetworkAt?Date.now()-state.lastNetworkAt:-1,lastFrameAgeMs:state.lastFrameAt?Date.now()-state.lastFrameAt:-1,masterTrackId:state.masterTrackId,lastCloneTrackId:state.lastCloneTrackId,visualHash:state.visualHash,visualChanges:state.visualChanges,visualSignatureErrors:state.visualSignatureErrors,rtcVideoSendersSeen:state.rtcVideoSendersSeen,rtcReplaceTrackCalls:state.rtcReplaceTrackCalls,rtcStatsPolls:state.rtcStatsPolls,rtcStatsErrors:state.rtcStatsErrors,rtcFramesEncoded:state.rtcFramesEncoded,rtcFramesSent:state.rtcFramesSent,rtcBytesSent:state.rtcBytesSent,rtcPacketsSent:state.rtcPacketsSent,rtcLastStatsAgeMs:state.rtcLastStatsAt?Date.now()-state.rtcLastStatsAt:-1,rtcLastSenderTrackId:state.rtcLastSenderTrackId,rtcLastDeltaFramesEncoded:state.rtcLastDeltaFramesEncoded,rtcLastDeltaBytesSent:state.rtcLastDeltaBytesSent};}
 
   installPageDiagnostics();installTransportDiagnostics();installMediaHooks();installWebRtcDiagnostics();
-  window.__AIS_R19_SCREEN_VIDEO__={version:VERSION,configure:configure,pushJpeg:pushJpeg,describe:describe};
-  setInterval(function(){installMediaHooks();installTransportDiagnostics();installWebRtcDiagnostics();tryEnableVideoInput();},800);
+  window.__AIS_R19_SCREEN_VIDEO__={version:VERSION,configure:configure,setProactiveVideo:setProactiveVideo,pushJpeg:pushJpeg,describe:describe};
+  setInterval(function(){installMediaHooks();installTransportDiagnostics();installWebRtcDiagnostics();tryEnableVideoInput();syncProactiveToggle();},800);
   setInterval(function(){if(state.enabled)pollRtcVideoStats();},1000);
   setInterval(function(){if(state.enabled)scanPageErrors();},PAGE_ERROR_SCAN_MS);
   diag('ENGINE_INSTALLED',{version:VERSION,transport:'camera-gum',cameraBeforeStart:false,cameraAfterStartProgress:true,singleCameraClick:false,maxCameraTapAttempts:MAX_CAMERA_TAP_ATTEMPTS,displayMediaPassiveFallback:true,silentAudioWhenMicDisabled:true,pageDiagnostics:true,networkDiagnostics:true});

@@ -74,6 +74,7 @@ class MainActivity : AppCompatActivity() {
     private var legacyStoragePendingMode: SourceMode? = null
     private var stateJob: Job? = null
     private var lastLiveError: String? = null
+    private var lastSessionError: String? = null
     private var subtitleRenderEvents = 0L
     private var lastRenderedTranscriptChars = -1
     private var selectedFilePlaybackSpeed = 1f
@@ -592,7 +593,7 @@ class MainActivity : AppCompatActivity() {
                     val error = state.lastError?.takeIf(String::isNotBlank)
                     if (error != null && error != lastLiveError) {
                         lastLiveError = error
-                        toast(error)
+                        notifyModeError("Lỗi mô tả thời gian thực", error, showDialog = isVideoDescriptionLiveSelected())
                     } else if (error == null) {
                         lastLiveError = null
                     }
@@ -606,11 +607,27 @@ class MainActivity : AppCompatActivity() {
             renderLiveState(LiveVideoDescriptionService.uiState.value)
             return@with
         }
+        val sessionError = state.lastError?.takeIf(String::isNotBlank)
         statusText.text = buildString {
             append("Trạng thái: ").append(state.status)
+            if (sessionError != null && sessionError != state.status) {
+                append("\nLỗi: ").append(sessionError)
+            }
             if (state.health.isNotBlank()) append('\n').append(state.health)
         }
         statusText.contentDescription = statusText.text
+        if (sessionError != null && sessionError != lastSessionError) {
+            lastSessionError = sessionError
+            val title = when {
+                isVideoDescriptionSelected() && isVideoDescriptionSummarySelected() -> "Lỗi mô tả tổng hợp"
+                isVideoDescriptionSelected() -> "Lỗi mô tả theo thời gian"
+                isTranscribeSelected() -> "Lỗi chép lời"
+                else -> "Lỗi dịch thuật"
+            }
+            notifyModeError(title, sessionError, showDialog = true)
+        } else if (sessionError == null) {
+            lastSessionError = null
+        }
 
         val transcriptChars = state.transcript.length
         subtitleRenderEvents++
@@ -628,7 +645,11 @@ class MainActivity : AppCompatActivity() {
             isTranscribeSelected() -> "Chưa có nội dung chép lời"
             else -> "Chưa có nội dung dịch"
         }
-        subtitleText.text = state.transcript.ifBlank { emptyTranscript }
+        subtitleText.text = when {
+            state.transcript.isNotBlank() -> state.transcript
+            sessionError != null -> "Không thể tiếp tục:\n$sessionError"
+            else -> emptyTranscript
+        }
         subtitleScroll.contentDescription = when {
             isVideoDescriptionSelected() && isVideoDescriptionSummarySelected() && state.running ->
                 "Nội dung mô tả tổng hợp, đang cập nhật"
@@ -696,9 +717,33 @@ class MainActivity : AppCompatActivity() {
         binding.startButton.contentDescription = label
     }
 
+    private fun notifyModeError(title: String, error: String, showDialog: Boolean) {
+        toast(error)
+        binding.statusText.announceForAccessibility(error)
+        if (showDialog && !isFinishing && !isDestroyed) {
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(error)
+                .setPositiveButton("Đã hiểu", null)
+                .show()
+        }
+    }
+
     private fun renderLiveState(state: LiveVideoDescriptionService.UiState) = with(binding) {
         setStartButtonLabel(if (state.running) "Dừng" else "Bắt đầu")
-        subtitleText.text = state.transcript.ifBlank { "Chưa có nội dung mô tả" }
+        val error = state.lastError?.takeIf(String::isNotBlank)
+        statusText.text = buildString {
+            append("Trạng thái: ").append(state.status.ifBlank { if (state.running) "Đang chạy" else "Sẵn sàng" })
+            if (error != null && error != state.status) {
+                append("\nLỗi: ").append(error)
+            }
+        }
+        statusText.contentDescription = statusText.text
+        subtitleText.text = when {
+            state.transcript.isNotBlank() -> state.transcript
+            error != null -> "Không thể chạy mô tả thời gian thực:\n$error"
+            else -> "Chưa có nội dung mô tả"
+        }
         subtitleScroll.contentDescription = "Nội dung mô tả thời gian thực"
         if (state.transcript.isNotBlank()) {
             subtitleScroll.post { subtitleScroll.fullScroll(View.FOCUS_DOWN) }

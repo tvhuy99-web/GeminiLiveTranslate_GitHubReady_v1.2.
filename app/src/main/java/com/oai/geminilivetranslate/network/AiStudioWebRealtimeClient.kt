@@ -811,8 +811,13 @@ internal class AiStudioWebRealtimeClient(
         } else {
             "null"
         }
+        val proactiveSyncCall = if (screenDescription) {
+            "(window.__AIS_R19_SCREEN_VIDEO__&&typeof window.__AIS_R19_SCREEN_VIDEO__.setProactiveVideo==='function'?window.__AIS_R19_SCREEN_VIDEO__.setProactiveVideo($proactiveJs):null)"
+        } else {
+            "null"
+        }
         current.evaluateJavascript(
-            "JSON.stringify({bootstrap:(window.__AIS_R17_PRODUCTION__?window.__AIS_R17_PRODUCTION__.configure($language,$transcribeJs,false,$requestedModel,$screenJs,$requestedPrompt,$requestedVoice,$proactiveJs):({ok:false,error:'r17-not-installed'})),language:$languageCall,screen:$screenCall,directScreen:$directScreenCall})",
+            "JSON.stringify({bootstrap:(window.__AIS_R17_PRODUCTION__?window.__AIS_R17_PRODUCTION__.configure($language,$transcribeJs,false,$requestedModel,$screenJs,$requestedPrompt,$requestedVoice,$proactiveJs):({ok:false,error:'r17-not-installed'})),language:$languageCall,screen:$screenCall,proactiveSync:$proactiveSyncCall,directScreen:$directScreenCall})",
         ) { raw ->
             val decoded = decodeEvalValue(raw)
             val root = runCatching { JSONObject(decoded) }.getOrNull()
@@ -1130,6 +1135,19 @@ internal class AiStudioWebRealtimeClient(
                 kind.startsWith("R17_") -> logger.log(3, "AiStudioBootstrap", "JS_$kind ${safe(text, 2800)}")
                 kind.startsWith("R183_") -> logger.log(if (kind.contains("ERROR")) 1 else 2, "AiStudioLanguage", "JS_$kind ${safe(text, 2800)}")
                 kind.startsWith("R19_FORENSIC_") -> logger.log(1, "AiStudioScreenVideo", "JS_$kind ${safe(text, 800)}")
+                kind == "R19_PAGE_ERROR_UI" -> {
+                    logger.log(1, "AiStudioScreenVideo", "JS_$kind ${safe(text, 1200)}")
+                    val payload = parsed?.optJSONObject("payload")
+                    val pageErrorText = payload?.optString("text").orEmpty().trim()
+                    val cameraBlocked = payload?.optBoolean("cameraBlocked", false) == true
+                    if (pageErrorText.isNotBlank() && (setupDelivered.get() || cameraBlocked)) {
+                        main.post {
+                            if (!closed.get() && !terminalDelivered.get()) {
+                                fail(IllegalStateException("Google AI Studio báo lỗi: $pageErrorText"))
+                            }
+                        }
+                    }
+                }
                 kind.startsWith("R19_") -> logger.log(if (kind.contains("ERROR")) 1 else 2, "AiStudioScreenVideo", "JS_$kind ${safe(text, 1200)}")
                 kind == "R14_AUDIO_TEMPLATE_CAPTURED" ||
                     kind == "R14_VIDEO_QUEUE" ||
@@ -1137,7 +1155,11 @@ internal class AiStudioWebRealtimeClient(
                     kind == "R14_MEDIA_REPLACED" ||
                     kind == "R14_INJECT_HTTP_2XX" ||
                     kind == "R14_INJECT_HTTP_ERROR" ||
-                    kind == "R14_INJECT_ZERO_STATUS_END" ->
+                    kind == "R14_INJECT_ZERO_STATUS_END" ||
+                    kind == "R14_SCREEN_HEARTBEAT_DOM_SENT" ||
+                    kind == "R14_SCREEN_HEARTBEAT_INJECTED" ||
+                    kind == "R14_SCREEN_TURN_COMPLETE" ||
+                    kind == "R14_INTERACTION_REQ_SHAPE" ->
                     logger.log(if (kind.contains("ERROR")) 1 else 3, "AiStudioTransport", "JS_$kind ${safe(text, 1200)}")
                 kind == "R16_INTERACTION_SHAPE" ->
                     logger.log(2, "AiStudioOutput", "JS_$kind ${safe(text, 400)}")

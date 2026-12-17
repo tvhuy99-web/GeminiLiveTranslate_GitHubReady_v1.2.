@@ -30,6 +30,7 @@ import com.oai.geminilivetranslate.core.AppPreferences
 import com.oai.geminilivetranslate.core.LanguageCatalog
 import com.oai.geminilivetranslate.core.SessionLogger
 import com.oai.geminilivetranslate.network.GeminiScreenDescriptionLiveClient
+import com.oai.geminilivetranslate.network.GeminiApiErrorClassifier
 import com.oai.geminilivetranslate.network.ScreenDescriptionLiveClient
 import com.oai.geminilivetranslate.video.CameraFrameCapture
 import com.oai.geminilivetranslate.video.ScreenFrameCapture
@@ -304,7 +305,7 @@ class LiveVideoDescriptionService : Service() {
                 }
 
                 override fun onError(error: Throwable) {
-                    failSession("Lỗi Gemini Live: ${error.message ?: error.javaClass.simpleName}", error)
+                    failSession(formatLiveError(error), error)
                 }
 
                 override fun onClosed(reason: String) {
@@ -352,6 +353,9 @@ class LiveVideoDescriptionService : Service() {
             transcriptText = transcript.toString(),
         )
     }
+
+    private fun formatLiveError(error: Throwable): String =
+        GeminiApiErrorClassifier.formatUserMessage(error, "Lỗi Gemini Live")
 
     private fun failSession(message: String, error: Throwable? = null) {
         logger.log(0, TAG, message, error)

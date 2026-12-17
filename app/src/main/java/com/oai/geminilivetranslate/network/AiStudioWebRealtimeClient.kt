@@ -935,10 +935,15 @@ internal class AiStudioWebRealtimeClient(
         }
         if (setupDelivered.get()) return
         if (!serverSetupSeen) {
+            val boot = runCatching { JSONObject(lastBootstrapState) }.getOrNull()
+            val out = runCatching { JSONObject(lastOutputState) }.getOrNull()
+            val scr = runCatching { JSONObject(lastScreenVideoState) }.getOrNull()
             logScreenSetupGate(
                 "server-setup-not-seen",
-                "screenDescription=$screenDescription frameCalls=${screenFrameCalls.get()} framePosted=${screenFramePosted.get()} " +
-                    "bootstrap=${safe(lastBootstrapState, 600)} direct=${safe(lastDirectState, 600)} screen=${safe(lastScreenVideoState, 800)}",
+                "stage=${boot?.optString("stage", "?")} model=${boot?.optString("targetModel", targetLiveModel())} " +
+                    "setupObs=${boot?.optBoolean("setupObserved", false)} bidiResp=${out?.optLong("bidiResponses", 0L) ?: 0L} " +
+                    "chunks=${out?.optLong("parsedChunks", 0L) ?: 0L} videoReady=${scr?.optBoolean("videoTrackReady", false)} " +
+                    "camReady=${scr?.optBoolean("cameraTransportReady", false)} gum=${scr?.optLong("gumVideoRequests", 0L) ?: 0L}",
             )
             return
         }
@@ -950,26 +955,28 @@ internal class AiStudioWebRealtimeClient(
             }
         }
         if (screenDescription) {
-            val direct = runCatching { JSONObject(lastDirectState) }.getOrNull()
-            if (direct == null) {
-                logScreenSetupGate(
-                    "direct-state-missing",
-                    "serverSetupSeen=$serverSetupSeen frameCalls=${screenFrameCalls.get()} screen=${safe(lastScreenVideoState, 800)}",
-                )
-                return
-            }
-            val heartbeatEnabled = direct.optBoolean("screenHeartbeatEnabled", false)
-            val heartbeatSetupComplete = direct.optBoolean("screenSetupComplete", false)
-            if (!heartbeatEnabled || !heartbeatSetupComplete) {
-                logScreenSetupGate(
-                    "WAITING_SCREEN_CONTROL",
-                    "heartbeatEnabled=$heartbeatEnabled setupComplete=$heartbeatSetupComplete " +
-                        "heartbeatPending=${direct.optBoolean("screenHeartbeatPending", false)} " +
-                        "heartbeatInjected=${direct.optLong("screenHeartbeatsInjected", 0L)} " +
-                        "heartbeatQueued=${direct.optLong("screenHeartbeatsQueued", 0L)} " +
+            val needsScreenHeartbeat = !proactiveVideo && screenDescriptionModel != GeminiLiveDuplexScreenClient.MODEL
+            if (needsScreenHeartbeat) {
+                val direct = runCatching { JSONObject(lastDirectState) }.getOrNull()
+                if (direct == null) {
+                    logScreenSetupGate(
+                        "direct-state-missing",
                         "serverSetupSeen=$serverSetupSeen frameCalls=${screenFrameCalls.get()}",
-                )
-                return
+                    )
+                    return
+                }
+                val heartbeatEnabled = direct.optBoolean("screenHeartbeatEnabled", false)
+                val heartbeatSetupComplete = direct.optBoolean("screenSetupComplete", false)
+                if (!heartbeatEnabled || !heartbeatSetupComplete) {
+                    logScreenSetupGate(
+                        "WAITING_SCREEN_CONTROL",
+                        "heartbeatEnabled=$heartbeatEnabled setupComplete=$heartbeatSetupComplete " +
+                            "heartbeatPending=${direct.optBoolean("screenHeartbeatPending", false)} " +
+                            "heartbeatInjected=${direct.optLong("screenHeartbeatsInjected", 0L)} " +
+                            "heartbeatQueued=${direct.optLong("screenHeartbeatsQueued", 0L)}",
+                    )
+                    return
+                }
             }
             val screen = runCatching { JSONObject(lastScreenVideoState) }.getOrNull()
             if (screen == null) {
@@ -1034,11 +1041,10 @@ internal class AiStudioWebRealtimeClient(
     private fun logScreenSetupGate(reason: String, detail: String, force: Boolean = false) {
         if (!screenDescription) return
         val now = SystemClock.elapsedRealtime()
-        val signature = "$reason|$detail"
-        if (!force && signature == lastScreenSetupGateSignature && now - lastScreenSetupGateAt < SCREEN_SETUP_GATE_LOG_INTERVAL_MS) {
+        if (!force && reason == lastScreenSetupGateSignature && now - lastScreenSetupGateAt < SCREEN_SETUP_GATE_LOG_INTERVAL_MS) {
             return
         }
-        lastScreenSetupGateSignature = signature
+        lastScreenSetupGateSignature = reason
         lastScreenSetupGateAt = now
         logger.log(
             2,
@@ -1120,7 +1126,8 @@ internal class AiStudioWebRealtimeClient(
             when {
                 kind.startsWith("R17_") -> logger.log(3, "AiStudioBootstrap", "JS_$kind ${safe(text, 2800)}")
                 kind.startsWith("R183_") -> logger.log(if (kind.contains("ERROR")) 1 else 2, "AiStudioLanguage", "JS_$kind ${safe(text, 2800)}")
-                kind.startsWith("R19_") -> logger.log(if (kind.contains("ERROR")) 1 else 2, "AiStudioScreenVideo", "JS_$kind ${safe(text, 2400)}")
+                kind.startsWith("R19_FORENSIC_") -> logger.log(1, "AiStudioScreenVideo", "JS_$kind ${safe(text, 800)}")
+                kind.startsWith("R19_") -> logger.log(if (kind.contains("ERROR")) 1 else 2, "AiStudioScreenVideo", "JS_$kind ${safe(text, 1200)}")
                 kind == "R14_AUDIO_TEMPLATE_CAPTURED" ||
                     kind == "R14_VIDEO_QUEUE" ||
                     kind == "R14_VIDEO_REPLACED" ||
@@ -1128,9 +1135,11 @@ internal class AiStudioWebRealtimeClient(
                     kind == "R14_INJECT_HTTP_2XX" ||
                     kind == "R14_INJECT_HTTP_ERROR" ||
                     kind == "R14_INJECT_ZERO_STATUS_END" ->
-                    logger.log(if (kind.contains("ERROR")) 1 else 3, "AiStudioTransport", "JS_$kind ${safe(text, 1800)}")
+                    logger.log(if (kind.contains("ERROR")) 1 else 3, "AiStudioTransport", "JS_$kind ${safe(text, 1200)}")
+                kind == "R16_INTERACTION_SHAPE" ->
+                    logger.log(2, "AiStudioOutput", "JS_$kind ${safe(text, 400)}")
                 kind == "R16_CHUNK_PARSE_ERROR" || kind == "R16_OUTPUT_BRIDGE_ERROR" ->
-                    logger.log(1, "AiStudioOutput", "JS_$kind ${safe(text, 1800)}")
+                    logger.log(1, "AiStudioOutput", "JS_$kind ${safe(text, 1200)}")
             }
         }
     }
@@ -1172,7 +1181,7 @@ internal class AiStudioWebRealtimeClient(
         private const val INPUT_IDLE_TO_SILENCE_MS = 650L
         private const val STREAM_END_CARRIER_GRACE_MS = 900L
         private const val SCREEN_DESCRIPTION_MAX_BASE64_CHARS = 3_000_000
-        private const val SCREEN_SETUP_GATE_LOG_INTERVAL_MS = 2_500L
+        private const val SCREEN_SETUP_GATE_LOG_INTERVAL_MS = 5_000L
         private const val ROUTE_REPAIR_GRACE_MS = 2_500L
         private const val ROUTE_REPAIR_MIN_INTERVAL_MS = 3_000L
         private const val MAX_ROUTE_REPAIR_ATTEMPTS = 2

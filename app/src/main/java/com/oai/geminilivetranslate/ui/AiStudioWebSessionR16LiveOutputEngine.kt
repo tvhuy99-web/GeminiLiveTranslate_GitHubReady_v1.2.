@@ -35,6 +35,8 @@ object AiStudioWebSessionR16LiveOutputEngine {
     catch(_){return {host:'',path:''};}
   }
   function isBidi(raw){const u=safeUrl(raw);return /webchannel/i.test(u.host)&&/\/v1\/(?:bidiGenerateContent|createInteractionBidiStream)/i.test(u.path);}
+  function isInteractionBidi(raw){const u=safeUrl(raw);return /webchannel/i.test(u.host)&&/\/v1\/createInteractionBidiStream/i.test(u.path);}
+  let interactionShapesLogged=0;
   function validBase64(v){
     const s=String(v||'');
     return s.length>=4&&s.length<=300000&&s.length%4===0&&/^[A-Za-z0-9+/]+={0,2}$/.test(s);
@@ -157,7 +159,7 @@ object AiStudioWebSessionR16LiveOutputEngine {
     }
     return true;
   }
-  function scanJspbEnvelope(root){
+  function scanJspbEnvelope(root,isInteraction){
     if(!Array.isArray(root))return;
     try{
       for(let i=0;i<root.length;i++){
@@ -165,9 +167,23 @@ object AiStudioWebSessionR16LiveOutputEngine {
         if(!Array.isArray(entry)||typeof entry[0]!=='number'||!Array.isArray(entry[1]))continue;
         state.jspbEnvelopeEntries++;
         const payloads=entry[1];
+        if(payloads.length>0&&typeof payloads[0]==='string')continue;
         for(let j=0;j<payloads.length;j++){
           const candidate=payloads[j];
-          if(Array.isArray(candidate))handleJspbServerMessage(candidate);
+          if(!Array.isArray(candidate))continue;
+          let handled=handleJspbServerMessage(candidate);
+          if(!handled&&Array.isArray(candidate[0]))handled=handleJspbServerMessage(candidate[0]);
+          if(!handled&&isInteraction){
+            if(state.setupCompleteEvents===0){
+              state.setupCompleteEvents++;
+              bridgeSignal('setupComplete','true');
+              notifyDirectSetupComplete();
+            }
+            if(interactionShapesLogged<3){
+              interactionShapesLogged++;
+              diag('INTERACTION_SHAPE',{n:interactionShapesLogged,shape:shape(candidate,0).slice(0,240)});
+            }
+          }
         }
       }
     }catch(_){}
@@ -225,6 +241,7 @@ object AiStudioWebSessionR16LiveOutputEngine {
       if(Array.isArray(node)){
         for(let i=0;i+1<node.length;i++){
           if(isAudioMime(node[i])&&typeof node[i+1]==='string')bridgeAudio(node[i],node[i+1],(path||[]).concat([i+1]));
+          else if(typeof node[i]==='string'&&isAudioMime(node[i+1])&&validBase64(node[i]))bridgeAudio(node[i+1],node[i],(path||[]).concat([i]));
         }
         for(let i=0;i<node.length;i++)scan(node[i],(path||[]).concat([i]),d+1);
         return;
@@ -241,17 +258,17 @@ object AiStudioWebSessionR16LiveOutputEngine {
       }
       if(typeof node==='string'&&node.length>1&&node.length<=MAX_NESTED_JSON_CHARS){
         const c=node.charAt(0);if(c==='['||c==='{'){
-          try{const nested=JSON.parse(node);scanJspbEnvelope(nested);scan(nested,(path||[]).concat(['json']),d+1);}catch(_){}
+          try{const nested=JSON.parse(node);scanJspbEnvelope(nested,false);scan(nested,(path||[]).concat(['json']),d+1);}catch(_){}
         }
       }
     }catch(_){}
   }
-  function processPayload(payload){
+  function processPayload(payload,isInteraction){
     try{
       const parsed=JSON.parse(payload);state.parsedChunks++;state.lastChunkAt=Date.now();
       const sig=shape(parsed,0).slice(0,3500);
       if(sig!==state.lastShape){state.lastShape=sig;diag('MESSAGE_SHAPE',{ordinal:state.parsedChunks,chars:payload.length,shape:sig});}
-      scanJspbEnvelope(parsed);
+      scanJspbEnvelope(parsed,!!isInteraction);
       scan(parsed,[],0);
     }catch(e){state.parseErrors++;if(state.parseErrors<=3||state.parseErrors%50===0)diag('CHUNK_PARSE_ERROR',{chars:String(payload||'').length,count:state.parseErrors,name:String(e&&e.name||'Error')});}
   }
@@ -271,18 +288,18 @@ object AiStudioWebSessionR16LiveOutputEngine {
         const len=Number(m[1]);if(!Number.isFinite(len)||len<0||len>MAX_BUFFER_CHARS){state.parseErrors++;meta.buffer=meta.buffer.slice(m[0].length);continue;}
         const start=m[0].length;if(meta.buffer.length-start<len)break;
         const payload=meta.buffer.slice(start,start+len);meta.buffer=meta.buffer.slice(start+len);
-        state.browserChunks++;processPayload(payload);
+        state.browserChunks++;processPayload(payload,isInteractionBidi(meta.raw));
         if(state.browserChunks===1||state.browserChunks%50===0)diag('BC_CHUNK',{ordinal:state.browserChunks,chars:len,remainingChars:meta.buffer.length});
         continue;
       }
       const first=meta.buffer.charAt(0);
       if(first==='['||first==='{'){
-        try{JSON.parse(meta.buffer);const payload=meta.buffer;meta.buffer='';state.browserChunks++;processPayload(payload);continue;}catch(_){}
+        try{JSON.parse(meta.buffer);const payload=meta.buffer;meta.buffer='';state.browserChunks++;processPayload(payload,isInteractionBidi(meta.raw));continue;}catch(_){}
       }
       const idx=meta.buffer.search(/\d+\n/);
       if(idx>0&&idx<160){state.prefixSkips++;if(state.prefixSkips<=3)diag('BC_PREFIX_SKIPPED',{chars:idx});meta.buffer=meta.buffer.slice(idx);continue;}
       if(finalState&&meta.buffer.length){
-        try{JSON.parse(meta.buffer);const payload=meta.buffer;meta.buffer='';state.browserChunks++;processPayload(payload);}catch(_){state.parseErrors++;diag('BC_FINAL_UNPARSED',{chars:meta.buffer.length,count:state.parseErrors});meta.buffer='';}
+        try{JSON.parse(meta.buffer);const payload=meta.buffer;meta.buffer='';state.browserChunks++;processPayload(payload,isInteractionBidi(meta.raw));}catch(_){state.parseErrors++;diag('BC_FINAL_UNPARSED',{chars:meta.buffer.length,count:state.parseErrors});meta.buffer='';}
       }
       break;
     }

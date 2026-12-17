@@ -253,7 +253,8 @@ object AiStudioWebSessionR16LiveOutputEngine {
           const part=parts[i];if(!part||typeof part!=='object'||Array.isArray(part))continue;
           if(!outputText&&typeof part.text==='string'&&part.text)bridgeText('modelText',part.text);
         }
-        if(sc.turnComplete===true||sc.turn_complete===true){state.turnCompleteEvents++;bridgeSignal('turnComplete','true');notifyDirectTurnComplete();}
+        const status=String(sc.interactionStatus||sc.interaction_status||'').toUpperCase();
+        if(status==='IDLE'||(status!=='IN_PROGRESS'&&(sc.turnComplete===true||sc.turn_complete===true))){state.turnCompleteEvents++;bridgeSignal('turnComplete','true');notifyDirectTurnComplete();}
         if(sc.waitingForInput===true||sc.waiting_for_input===true){state.waitingForInputEvents++;bridgeSignal('waitingForInput','true');}
       }
       const resume=obj.sessionResumptionUpdate||obj.session_resumption_update;

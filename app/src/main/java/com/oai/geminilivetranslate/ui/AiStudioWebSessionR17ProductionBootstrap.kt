@@ -152,11 +152,19 @@ object AiStudioWebSessionR17ProductionBootstrap {
     const keys=Object.keys(node);for(let i=0;i<keys.length;i++){const r=patchTranslationTree(node[keys[i]],d+1);changed+=r.changed;seen+=r.seen;}
     return {changed:changed,seen:seen};
   }
-  function patchScreenDescriptionTree(node,depth){
+  function patchScreenDescriptionTree(node,depth,interaction){
     const d=depth||0;if(d>12||node==null||typeof node!=='object')return {changed:0,seen:0};let changed=0,seen=0;
-    if(Array.isArray(node)){for(let i=0;i<node.length;i++){const r=patchScreenDescriptionTree(node[i],d+1);changed+=r.changed;seen+=r.seen;}return {changed:changed,seen:seen};}
+    if(Array.isArray(node)){for(let i=0;i<node.length;i++){const r=patchScreenDescriptionTree(node[i],d+1,interaction);changed+=r.changed;seen+=r.seen;}return {changed:changed,seen:seen};}
     const model=typeof node.model==='string'?String(node.model).toLowerCase().replace(/^models\//,''):'';
     if(model&&model===String(state.targetModel||'').toLowerCase().replace(/^models\//,'')){
+      // Live Interactions has a string instruction and a different generation schema.
+      if(interaction){
+        if(node.event_type!=='interaction.create'&&node.eventType!=='interaction.create')return {changed:0,seen:0};
+        const key=node.eventType?'systemInstruction':'system_instruction';
+        node[key]=state.systemPrompt;
+        state.instructionApplied=true;
+        return {changed:1,seen:1};
+      }
       seen++;
       const gk=Object.prototype.hasOwnProperty.call(node,'generation_config')?'generation_config':'generationConfig';let gc=node[gk];
       if(!gc||typeof gc!=='object'||Array.isArray(gc)){gc={};node[gk]=gc;changed++;}
@@ -170,28 +178,33 @@ object AiStudioWebSessionR17ProductionBootstrap {
       const ck=Object.prototype.hasOwnProperty.call(node,'context_window_compression')?'context_window_compression':'contextWindowCompression';
       if(!node[ck]||typeof node[ck]!=='object'){node[ck]={slidingWindow:{}};changed++;}
       if(state.proactiveVideo && String(state.targetModel||'').toLowerCase()!=='gemini-live-duplex-1'){
-        const pk=Object.prototype.hasOwnProperty.call(node,'proactivity')?'proactivity':'proactivity';
-        node[pk]={proactiveAudio:true,proactiveVideo:true};changed++;
+        node.proactivity=Object.assign({},node.proactivity,{proactiveVideo:true});
+        state.videoRequested=true;changed++;
+      }else if(node.proactivity&&node.proactivity.proactiveVideo){
+        delete node.proactivity.proactiveVideo;changed++;
       }
     }
-    const keys=Object.keys(node);for(let i=0;i<keys.length;i++){const r=patchScreenDescriptionTree(node[keys[i]],d+1);changed+=r.changed;seen+=r.seen;}
+    const keys=Object.keys(node);for(let i=0;i<keys.length;i++){const r=patchScreenDescriptionTree(node[keys[i]],d+1,interaction);changed+=r.changed;seen+=r.seen;}
     return {changed:changed,seen:seen};
   }
-  function rewriteSetupBody(body){
+  function rewriteSetupBody(body,url){
+    const interaction=/createInteractionBidiStream/i.test(url);
     try{
       let params=null,asString=false;if(typeof body==='string'){params=new URLSearchParams(body);asString=true;}else if(body instanceof URLSearchParams){params=new URLSearchParams(body.toString());}else return body;
       let anyChanged=false,modelRewrites=0,translationChanges=0,translationSeen=0,screenChanges=0,screenSeen=0,touched=false;const updates=[];
       params.forEach(function(value,key){
-        const keyText=String(key);if(keyText.indexOf('req')!==0||keyText.indexOf('___data__')<0)return;if(String(value).indexOf('audio/pcm')>=0)return;
+        const keyText=String(key);if(keyText.indexOf('req')!==0||keyText.indexOf('___data__')<0)return;if(state.screenDescription){
+          if(!/gemini-[a-z0-9._-]*live/i.test(value))return;
+        }else if(String(value).indexOf('audio/pcm')>=0)return;
         let next=String(value),changed=false;
         if(next.toLowerCase().indexOf(state.targetModel.toLowerCase())>=0){state.modelSeen=true;state.modelVerified=true;}
-        else{
+        else if(!state.screenDescription){
           const replaced=next.replace(/(models\/)?gemini-[a-z0-9._-]*(?:live|translate|transcribe)[a-z0-9._-]*/ig,function(match,prefix){modelRewrites++;return (prefix?'models/':'')+state.targetModel;});
           if(replaced!==next){next=replaced;changed=true;state.modelSeen=true;state.modelVerified=true;}
         }
         if(state.screenDescription){
           touched=true;
-          try{const parsed=JSON.parse(next);const result=patchScreenDescriptionTree(parsed,0);screenChanges+=result.changed;screenSeen+=result.seen;if(result.seen>0){state.modelSeen=true;state.modelVerified=true;}if(result.changed>0){next=JSON.stringify(parsed);changed=true;}}catch(_){}
+          try{const parsed=JSON.parse(next);const result=patchScreenDescriptionTree(parsed,0,interaction);screenChanges+=result.changed;screenSeen+=result.seen;if(result.seen>0){state.modelSeen=true;state.modelVerified=true;}if(result.changed>0){next=JSON.stringify(parsed);changed=true;}}catch(_){}
         }else if(!state.transcribeOnly&&next.toLowerCase().indexOf(TRANSLATE_MODEL)>=0){
           touched=true;state.translationGuardRequests++;
           try{const parsed=JSON.parse(next);const result=patchTranslationTree(parsed,0);translationChanges+=result.changed;translationSeen+=result.seen;if(result.seen>0){state.translationConfigSeen=true;state.targetLanguageVerified=true;state.lastLanguageStrategy=result.changed>0?'named-config-rewrite':'named-config-already-correct';}if(result.changed>0){next=JSON.stringify(parsed);changed=true;}}catch(_){}
@@ -211,7 +224,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
       const X=window.XMLHttpRequest;if(!X||!X.prototype)return;const p=X.prototype;if(p.send&&p.send.__aisR176SetupGuard){state.modelGuardInstalled=true;return;}
       const currentOpen=p.open,currentSend=p.send;p.open=function(method,url){try{this.__aisR176Url=String(url||'');}catch(_){}return currentOpen.apply(this,arguments);};
       const isBidiUrl=function(u){const s=String(u||'');return s.indexOf('/v1/bidiGenerateContent')>=0||s.indexOf('/v1/createInteractionBidiStream')>=0;};
-      const wrapped=function(body){let next=body;try{if(isBidiUrl(this.__aisR176Url))next=rewriteSetupBody(body);}catch(_){}return currentSend.call(this,next);};
+      const wrapped=function(body){let next=body;try{if(isBidiUrl(this.__aisR176Url))next=rewriteSetupBody(body,this.__aisR176Url);}catch(_){}return currentSend.call(this,next);};
       wrapped.__aisR176SetupGuard=true;p.send=wrapped;
       const nf=window.fetch;
       if(typeof nf==='function'&&!nf.__aisR176SetupGuard){
@@ -220,7 +233,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
           try{
             const rawUrl=typeof input==='string'?input:(input&&typeof input.url==='string'?input.url:'');
             if(isBidiUrl(rawUrl)&&init&&init.body!=null){
-              const nb=rewriteSetupBody(init.body);
+              const nb=rewriteSetupBody(init.body,rawUrl);
               if(nb!==init.body)nextInit=Object.assign({},init,{body:nb});
             }
           }catch(_){}
@@ -272,7 +285,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
   }
   function describe(){
     return {ok:true,version:VERSION,targetModel:state.targetModel,configured:state.configured,transcribeOnly:state.transcribeOnly,targetLanguage:state.targetLanguage,echoTargetLanguage:state.echoTargetLanguage,
-      instructionApplied:state.instructionApplied,streamSelected:state.streamSelected,modelSeen:state.modelSeen,modelVerified:state.modelVerified,modelRouteRequested:state.modelRouteRequested,modelSearchAttempts:state.modelSearchAttempts,
+      videoRequested:!!state.videoRequested,instructionApplied:state.instructionApplied,streamSelected:state.streamSelected,modelSeen:state.modelSeen,modelVerified:state.modelVerified,modelRouteRequested:state.modelRouteRequested,modelSearchAttempts:state.modelSearchAttempts,
       languageUiSelected:state.languageUiSelected,languageAttempts:state.languageAttempts,translationGuardRequests:state.translationGuardRequests,translationConfigSeen:state.translationConfigSeen,targetLanguageVerified:state.targetLanguageVerified,
       targetLanguageRewriteRequests:state.targetLanguageRewriteRequests,targetLanguageRewriteCount:state.targetLanguageRewriteCount,lastLanguageStrategy:state.lastLanguageStrategy,setupObserved:state.setupObserved||setupSeen(),
       carrierActive:state.carrierActive,syntheticCarrier:state.syntheticCarrier,syntheticErrors:state.syntheticErrors,pageOutputMuted:state.pageOutputMuted,authRequired:state.authRequired,stage:state.stage,lastBlocker:state.lastBlocker,

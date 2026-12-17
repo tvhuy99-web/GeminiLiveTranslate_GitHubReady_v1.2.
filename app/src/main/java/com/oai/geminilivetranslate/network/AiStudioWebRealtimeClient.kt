@@ -53,6 +53,7 @@ internal class AiStudioWebRealtimeClient(
     private val voiceName: String? = null,
     private val translateSystemInstruction: String? = null,
     private val proactiveVideo: Boolean = false,
+    private val screenMicEnabled: Boolean = false,
 ) {
     private val appContext = GeminiTranslateApp.requireAppContext()
     private val main = Handler(Looper.getMainLooper())
@@ -475,7 +476,9 @@ internal class AiStudioWebRealtimeClient(
                     !resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
                 val granted = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
                     PackageManager.PERMISSION_GRANTED
-                val allowRealMic = !screenDescription
+                val allowRealMic = !screenDescription || (screenMicEnabled && !closed.get() &&
+                    req.origin.scheme == "https" && req.origin.host == "aistudio.google.com" &&
+                    req.origin.port in listOf(-1, 443) && hostOf(view.url.orEmpty()) == "aistudio.google.com")
                 if (audioOnly && granted && allowRealMic) {
                     req.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
                     logger.log(2, "AiStudioAuthMedia", "WEB_PERMISSION audio=true video=false androidMic=true realMicAllowed=true result=granted")
@@ -739,7 +742,7 @@ internal class AiStudioWebRealtimeClient(
                     logger.log(1, "AiStudioScreenVideo", "NO_INITIAL_OUTPUT drawn=$lastScreenFramesDrawn imagesHttp=$images rtc=$rtc confirmed=$confirmed failed=$failed skips=$skips proactive=$proactiveVideo")
                     // Proactive and Duplex sessions can legitimately stay quiet.
                     if (!proactiveVideo && screenDescriptionModel != GeminiLiveDuplexScreenClient.MODEL &&
-                        confirmed == 0L && (failed >= 2L || skips >= 5L)
+                        confirmed == 0L && (failed >= 1L || skips >= 5L)
                     ) {
                         fail(IllegalStateException("AI Studio chưa phản hồi sau 45 giây. Không xác nhận được việc gửi yêu cầu mô tả. Hãy kiểm tra ô trò chuyện và mở lại phiên Live."))
                         return
@@ -824,7 +827,7 @@ internal class AiStudioWebRealtimeClient(
             "(window.__AIS_R183_LANGUAGE__?window.__AIS_R183_LANGUAGE__.configure($language):({ok:false,error:'r183-language-not-installed'}))"
         }
         val screenCall = if (screenDescription) {
-            "(window.__AIS_R19_SCREEN_VIDEO__?window.__AIS_R19_SCREEN_VIDEO__.configure(true,false):({ok:false,error:'r19-not-installed'}))"
+            "(window.__AIS_R19_SCREEN_VIDEO__?window.__AIS_R19_SCREEN_VIDEO__.configure(true,$screenMicEnabled):({ok:false,error:'r19-not-installed'}))"
         } else {
             "null"
         }
@@ -836,12 +839,12 @@ internal class AiStudioWebRealtimeClient(
             "null"
         }
         val proactiveSyncCall = if (screenDescription) {
-            "(window.__AIS_R19_SCREEN_VIDEO__&&typeof window.__AIS_R19_SCREEN_VIDEO__.setProactiveVideo==='function'?window.__AIS_R19_SCREEN_VIDEO__.setProactiveVideo($proactiveJs):null)"
+            "(window.__AIS_R19_SCREEN_VIDEO__&&typeof window.__AIS_R19_SCREEN_VIDEO__.setProactiveVideo==='function'?window.__AIS_R19_SCREEN_VIDEO__.setProactiveVideo($proactiveJs,$requestedModel,$requestedPrompt):null)"
         } else {
             "null"
         }
         current.evaluateJavascript(
-            "JSON.stringify({bootstrap:(window.__AIS_R17_PRODUCTION__?window.__AIS_R17_PRODUCTION__.configure($language,$transcribeJs,false,$requestedModel,$screenJs,$requestedPrompt,$requestedVoice,$proactiveJs):({ok:false,error:'r17-not-installed'})),language:$languageCall,screen:$screenCall,proactiveSync:$proactiveSyncCall,directScreen:$directScreenCall})",
+            "JSON.stringify({screen:$screenCall,proactiveSync:$proactiveSyncCall,directScreen:$directScreenCall,bootstrap:(window.__AIS_R17_PRODUCTION__?window.__AIS_R17_PRODUCTION__.configure($language,$transcribeJs,false,$requestedModel,$screenJs,$requestedPrompt,$requestedVoice,$proactiveJs):({ok:false,error:'r17-not-installed'})),language:$languageCall})",
         ) { raw ->
             val decoded = decodeEvalValue(raw)
             val root = runCatching { JSONObject(decoded) }.getOrNull()

@@ -30,7 +30,7 @@ function fixture() {
   ctx.window=ctx;
   vm.runInContext(source('R14DirectLiveEngine'),ctx);
   vm.runInContext(source('R19ScreenVideoBridge').replace('  window.__AIS_R19_SCREEN_VIDEO__={',
-    '  window.test={state,pumpDomHeartbeat,recordPageError,syncProactiveToggle,frame(){firstFrameAt=Date.now();state.framesDrawn++;}}; window.__AIS_R19_SCREEN_VIDEO__={'),ctx);
+    '  window.test={state,sceneChanged,prepareScreenControls,pumpDomHeartbeat,recordPageError,syncProactiveToggle,frame(){firstFrameAt=Date.now();state.framesDrawn++;}}; window.__AIS_R19_SCREEN_VIDEO__={'),ctx);
   const d=ctx.__AIS_LIVE_DIRECT_ENGINE__, t=ctx.test;
   d.configureScreenHeartbeat(true,'Quan sát tiếp');
   d.markScreenSetupComplete();
@@ -61,6 +61,45 @@ function fixture() {
   return {ctx,t,d,events,nodes,send,input,tick,element,pump:t.pumpDomHeartbeat};
 }
 async function run(){
+  {
+    const {ctx,t,tick,input,send,pump,events}=fixture();
+    send.getAttribute=k=>k==='aria-label'?'Run':'';
+    ctx.__AIS_R19_SCREEN_VIDEO__.setProactiveVideo(true,'gemini-live-1','Describe');
+    tick(6100);pump();tick(500);
+    assert(send.clicked);
+    await ctx.fetch(channel,{method:'POST',body:new URLSearchParams({req0___data__:input.value})});
+    input.value='';
+    for(let i=0;i<10;i++){tick(10000);pump();}
+    assert.equal(events.filter(e=>e.kind==='R19_DOM_HEARTBEAT_ATTEMPT').length,1);
+    assert.equal(t.state.domHeartbeatsSent,1);
+  }
+  {
+    const {ctx,t,tick,input,pump,element}=fixture();
+    const system=element('TEXTAREA','System instructions');
+    const audio=element('INPUT','Proactive audio');audio.type='checkbox';
+    ctx.__AIS_R19_SCREEN_VIDEO__.setProactiveVideo(true,'gemini-live-duplex-1','Observe');
+    assert.equal(system.value,'Observe');assert(!audio.clicked);
+    tick(20000);pump();assert.equal(input.value,'');
+    const pixels=new Uint8Array(1024);
+    assert(t.sceneChanged(pixels));tick(9000);assert(!t.sceneChanged(pixels));
+    const overlay=pixels.slice();overlay.fill(200,0,128);assert(!t.sceneChanged(overlay));
+    assert(t.sceneChanged(overlay.fill(240)));
+  }
+  {
+    const {ctx}=fixture();
+    vm.runInContext(source('R17ProductionBootstrap').replace('  installModelGuard();installSyntheticGum();',
+      '  window.setupTest={state,rewriteSetupBody};installModelGuard();installSyntheticGum();'),ctx);
+    const {state,rewriteSetupBody}=ctx.setupTest;
+    Object.assign(state,{targetModel:'gemini-live-1',screenDescription:true,proactiveVideo:true,systemPrompt:'Observe'});
+    const patch=(obj,url)=>JSON.parse(new URLSearchParams(rewriteSetupBody(new URLSearchParams({req0___data__:JSON.stringify(obj)}),url)).get('req0___data__'));
+    const live=patch({event_type:'interaction.create',model:'gemini-live-1',generation_config:{audio_config:{input_stream:'audio/pcm;rate=16000'}}},channel);
+    assert.equal(live.system_instruction,'Observe');assert(!live.proactivity);assert(!live.generationConfig);
+    const bidi=patch({setup:{model:'models/gemini-live-1'}},channel.replace('createInteractionBidiStream','bidiGenerateContent'));
+    assert(bidi.setup.proactivity.proactiveVideo);
+    assert.equal(bidi.setup.systemInstruction.parts[0].text,'Observe');
+    const chat={event_type:'input',text:'gemini-4-live'};
+    assert.deepEqual(patch(chat,channel),chat);
+  }
   {
     const {ctx,input,tick,pump,t}=fixture();
     const xhr=new ctx.XMLHttpRequest();

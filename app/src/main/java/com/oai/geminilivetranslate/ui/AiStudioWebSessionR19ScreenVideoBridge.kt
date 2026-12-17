@@ -366,7 +366,7 @@ object AiStudioWebSessionR19ScreenVideoBridge {
       const changed=!!previous&&previous!==hash;
       if(changed)state.visualChanges++;
       state.visualHash=hash;
-      return {hash:hash,previous:previous,changed:changed,changes:state.visualChanges};
+      return {hash:hash,previous:previous,changed:changed,changes:state.visualChanges,pixels:data};
     }catch(e){
       state.visualSignatureErrors++;
       if(state.visualSignatureErrors<=3)diag('VISUAL_SIGNATURE_ERROR',{count:state.visualSignatureErrors,name:String(e&&e.name||'Error'),message:safe(e&&e.message||'',240)});
@@ -527,7 +527,10 @@ object AiStudioWebSessionR19ScreenVideoBridge {
   function buildSilentAudioStream(){
     try{
       const existing=state.silentAudioStream&&state.silentAudioStream.getAudioTracks?state.silentAudioStream.getAudioTracks():[];
-      if(existing.length&&existing[0].readyState!=='ended')return state.silentAudioStream;
+      if(existing.length&&existing[0].readyState!=='ended'){
+        if(state.silentAudioContext.state==='suspended')state.silentAudioContext.resume().catch(function(){});
+        return state.silentAudioStream.clone();
+      }
       const C=window.AudioContext||window.webkitAudioContext;if(!C)throw new Error('AudioContext unavailable');
       const context=new C({sampleRate:16000}),source=context.createOscillator(),gain=context.createGain(),dest=context.createMediaStreamDestination();
       source.type='sine';source.frequency.value=173;gain.gain.value=0;source.connect(gain);gain.connect(dest);source.start();
@@ -536,7 +539,7 @@ object AiStudioWebSessionR19ScreenVideoBridge {
       if(!tracks.length)throw new Error('silent-audio-track-unavailable');
       state.silentAudioContext=context;state.silentAudioSource=source;state.silentAudioGain=gain;state.silentAudioStream=stream;state.silentAudioTracks=tracks.length;
       diag('SILENT_AUDIO_READY',{tracks:tracks.length,readyState:String(tracks[0]&&tracks[0].readyState||''),sampleRate:Number(context.sampleRate||0),realMic:false});
-      return stream;
+      return stream.clone();
     }catch(e){
       state.silentAudioErrors++;
       diag('SILENT_AUDIO_ERROR',{count:state.silentAudioErrors,name:String(e&&e.name||'Error'),message:safe(e&&e.message||'',280)});
@@ -844,11 +847,12 @@ object AiStudioWebSessionR19ScreenVideoBridge {
         let heartbeatAttempted=false,heartbeatResult='',heartbeatError='';
         try{
           const d=window.__AIS_LIVE_DIRECT_ENGINE__;
-          if(d&&typeof d.queueScreenHeartbeat==='function'){
+          if(!firstFrameAt)firstFrameAt=Date.now();
+          if(d&&typeof d.queueScreenHeartbeat==='function'&&!state.proactiveVideo&&!state.duplex&&sceneChanged(visual.pixels)){
             heartbeatAttempted=true;state.heartbeatAttempts++;
             const h=d.queueScreenHeartbeat();
             try{heartbeatResult=safe(typeof h==='string'?h:JSON.stringify(h||{}),300);}catch(_){heartbeatResult=safe(String(h||''),300);}
-            if(!firstFrameAt)firstFrameAt=Date.now();
+
           }
         }catch(e){
           state.heartbeatErrors++;heartbeatError=safe(e&&e.message||e||'heartbeat-error',240);
@@ -884,6 +888,20 @@ object AiStudioWebSessionR19ScreenVideoBridge {
   }
   // A click is an attempt. Only a matching WebChannel request with HTTP 2xx confirms transport.
   let pendingDom=null,nextAttemptAt=0,firstFrameAt=0,acceptedImages=0,failedAttempts=0;
+  // Compare the 16x16 thumbnail to the last requested scene, ignoring small overlays.
+  let lastScene=null,sceneAt=0,initialAttempted=false;
+  function sceneChanged(pixels){
+    if(sceneAt){
+      if(!pixels||!lastScene||Date.now()-sceneAt<6000)return false;
+      let different=0;
+      for(let i=0;i<pixels.length;i+=4){
+        if(Math.abs(pixels[i]-lastScene[i])+Math.abs(pixels[i+1]-lastScene[i+1])+Math.abs(pixels[i+2]-lastScene[i+2])>105)different++;
+      }
+      if(different<64)return false;
+    }
+    sceneAt=Date.now();lastScene=pixels||null;
+    return true;
+  }
   function readComposer(el){return String(el.isContentEditable?el.textContent:el.value||'');}
   function finishAttempt(job,success,reason){
     if(!job||job!==pendingDom)return;
@@ -892,11 +910,12 @@ object AiStudioWebSessionR19ScreenVideoBridge {
     if(success){
       state.domHeartbeatsSent++;
       failedAttempts=0;
-      job.direct.markDomHeartbeatSent(job.via);
+      if(!job.initial)job.direct.markDomHeartbeatSent(job.via);
       diag('DOM_HEARTBEAT_SENT',{via:job.via,count:state.domHeartbeatsSent});
     }else{
       failedAttempts++;
-      nextAttemptAt=Date.now()+Math.min(30000,failedAttempts*4000);
+      // Never resend an unconfirmed message on a timer.
+      nextAttemptAt=Number.POSITIVE_INFINITY;
       if(job.el.isConnected&&readComposer(job.el)===job.text)setNativeInputValue(job.el,'');
       diag('DOM_HEARTBEAT_UNCONFIRMED',{reason:reason,count:failedAttempts});
     }
@@ -920,14 +939,23 @@ object AiStudioWebSessionR19ScreenVideoBridge {
     if(upload.job)finishAttempt(upload.job,status<300,'http-'+status);
   }
   function pumpDomHeartbeat(){
-    if(!state.enabled||state.proactiveVideo||pendingDom||!firstFrameAt||Date.now()<nextAttemptAt)return;
+    if(!state.enabled||state.duplex||pendingDom||!firstFrameAt||Date.now()<nextAttemptAt)return;
     if(!acceptedImages&&!state.rtcFramesSent&&Date.now()-firstFrameAt<2500)return;
     const direct=window.__AIS_LIVE_DIRECT_ENGINE__;
     if(!direct||!direct.consumeDomHeartbeat)return;
-    const prompt=direct.consumeDomHeartbeat();
+    const initial=state.proactiveVideo;
+    if(initial){
+      const info=direct.describe();
+      const boot=window.__AIS_R17_PRODUCTION__;
+      const out=window.__AIS_LIVE_OUTPUT_ENGINE__;
+      if(initialAttempted||!info.interactionMode||info.lastScreenAudioAt||state.proactiveSynced||
+         Date.now()-firstFrameAt<6000||(boot&&boot.describe().videoRequested)||
+         (out&&out.describe().textEvents>0))return;
+    }
+    const prompt=initial?'Hãy bắt đầu mô tả cảnh hiện tại. Sau đó chủ động mô tả khi có diễn biến mới.':direct.consumeDomHeartbeat();
     if(!prompt)return;
     nextAttemptAt=Date.now()+2000;
-    const text=state.domHeartbeatsSent===0&&!direct.describe().lastScreenAudioAt?
+    const text=!initial&&state.domHeartbeatsSent===0&&!direct.describe().lastScreenAudioAt?
       'Hãy mô tả ngay hình ảnh hiện tại theo hướng dẫn của phiên, kể cả khi hình ảnh đang đứng yên.':prompt;
     const candidates=collectDeep().all.filter(function(el){
       const t=tag(el);
@@ -942,14 +970,15 @@ object AiStudioWebSessionR19ScreenVideoBridge {
       if(++state.domHeartbeatSkips<=3)diag('DOM_HEARTBEAT_SKIP',{candidates:candidates.length,reason:'missing-or-ambiguous'});
       return;
     }
-    const el=candidates[0],job={el:el,text:text,direct:direct,via:'',started:Date.now()};
+    const el=candidates[0],job={el:el,text:text,direct:direct,initial:initial,via:'',started:Date.now()};
     pendingDom=job;
     job.timer=setTimeout(function(){finishAttempt(job,false,'no-matching-http');},10000);
     if(!setNativeInputValue(el,text))return finishAttempt(job,false,'input');
     function send(){
       if(job!==pendingDom)return;
       try{
-        if(!state.enabled||state.proactiveVideo||!el.isConnected||!visible(el)||readComposer(el)!==text||direct.consumeDomHeartbeat()!==prompt)
+        if(!state.enabled||state.duplex||!el.isConnected||!visible(el)||readComposer(el)!==text||
+             (initial?(!state.proactiveVideo||state.proactiveSynced||direct.describe().lastScreenAudioAt):direct.consumeDomHeartbeat()!==prompt))
           return finishAttempt(job,false,'composer-changed');
         const top=el.getBoundingClientRect().top;
         const buttons=collectDeep().all.filter(function(btn){
@@ -957,34 +986,53 @@ object AiStudioWebSessionR19ScreenVideoBridge {
           if(el.form&&btn.form&&el.form!==btn.form)return false;
           if(Math.abs(btn.getBoundingClientRect().top-top)>160)return false;
           const label=[attr(btn,'aria-label'),safe(btn.textContent||'',80),attr(btn,'data-testid'),attr(btn,'class')].join(' ').toLowerCase();
+          const run=[attr(btn,'aria-label'),attr(btn,'title'),attr(btn,'mattooltip'),safe(btn.textContent||'',60)]
+            .some(function(v){return /^(run|chạy)(?:\s*\((?:ctrl|cmd|⌘)[^)]*\))?$/i.test(v.trim());});
+          if(run&&!/stop|cancel|delete|camera|video|feedback|example/.test(label)){
+            const shared=el.form&&btn.form===el.form;
+            return shared||Math.abs(btn.getBoundingClientRect().top-top)<90;
+          }
           return /\b(send|submit)\b|arrow_upward|gửi/.test(label)&&!/stop|cancel|delete|mic|camera|screen|video|feedback|phản hồi/.test(label);
         });
         if(buttons.length>1)return finishAttempt(job,false,'ambiguous-send');
         const btn=buttons[0];
         if(!btn||btn.disabled||attr(btn,'aria-disabled')==='true'){
           if(Date.now()-job.started<1000)return setTimeout(send,150);
-          if(btn)return finishAttempt(job,false,'disabled');
+          return finishAttempt(job,false,btn?'disabled':'missing-send');
         }
-        job.via=btn?'send-button':'enter-key';
-        diag('DOM_HEARTBEAT_ATTEMPT',{via:job.via});
-        if(btn)btn.click();
-        else{
-          el.focus();
-          for(const type of ['keydown','keyup'])el.dispatchEvent(new KeyboardEvent(type,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true,composed:true}));
-        }
+        if(initial)initialAttempted=true;
+        job.via='send-button';
+        diag('DOM_HEARTBEAT_ATTEMPT',{via:job.via,initial:initial});
+        btn.click();
       }catch(_){finishAttempt(job,false,'dispatch');}
     }
     setTimeout(send,100);
   }
 
-  function setProactiveVideo(enabled){
+  function setProactiveVideo(enabled,model,instruction){
+    state.duplex=model==='gemini-live-duplex-1';
+    state.screenInstruction=String(instruction||'');
     state.proactiveVideo=enabled===true;
     state.proactiveSynced=false;
     state.proactiveSyncAttempts=0;
+    prepareScreenControls();
     return {ok:true,proactiveVideo:state.proactiveVideo};
   }
+  function prepareScreenControls(){
+    if(!state.enabled)return;
+    syncProactiveToggle();
+    if(!state.screenInstruction||state.instructionFilled||state.startObservedAt)return;
+    const inputs=collectDeep().all.filter(function(el){
+      if((tag(el)!=='TEXTAREA'&&!el.isContentEditable)||!visible(el)||el.disabled||el.readOnly)return false;
+      const name=['aria-label','placeholder','name','data-testid'].map(function(k){return attr(el,k);}).join(' ');
+      return /system[ _-]*(instructions?|prompt)|hướng dẫn hệ thống/i.test(name);
+    });
+    if(inputs.length!==1||readComposer(inputs[0]).trim())return;
+    state.instructionFilled=setNativeInputValue(inputs[0],state.screenInstruction)&&readComposer(inputs[0])===state.screenInstruction;
+    diag('INSTRUCTION_FIELD',{filled:state.instructionFilled});
+  }
   function syncProactiveToggle(){
-    if(!state.enabled||state.proactiveSynced||state.proactiveSyncAttempts>=30)return;
+    if(!state.enabled||state.duplex||state.proactiveSynced||state.proactiveSyncAttempts>=30)return;
     if(state.proactiveSyncAttempts===29)diag('PROACTIVE_TOGGLE_UNVERIFIED',{desired:state.proactiveVideo});
     state.proactiveSyncAttempts++;
     try{
@@ -997,7 +1045,7 @@ object AiStudioWebSessionR19ScreenVideoBridge {
         if(t==='MAT-SLIDE-TOGGLE'&&el.querySelector('input,[role="switch"]'))continue;
         const parentText=el.parentElement&&el.parentElement.querySelectorAll('input,[role="switch"]').length===1?safe(el.parentElement.textContent||'',120):'';
         const label=(attr(el,'aria-label')+' '+attr(el,'name')+' '+attr(el,'id')+' '+safe(el.textContent||'',80)+' '+parentText).toLowerCase();
-        if(!/proactive|chủ động/.test(label))continue;
+        if(!/proactive|chủ động/.test(label)||!/video|vision|visual|hình ảnh|camera/.test(label)||/proactive audio/.test(label))continue;
         const aria=attr(el,'aria-checked');
         if(t!=='INPUT'&&aria!=='true'&&aria!=='false')continue;
         const checked=t==='INPUT'?el.checked===true:aria==='true';
@@ -1023,7 +1071,7 @@ object AiStudioWebSessionR19ScreenVideoBridge {
 
   installPageDiagnostics();installTransportDiagnostics();installMediaHooks();installWebRtcDiagnostics();
   window.__AIS_R19_SCREEN_VIDEO__={version:VERSION,configure:configure,setProactiveVideo:setProactiveVideo,pushJpeg:pushJpeg,describe:describe};
-  setInterval(function(){installMediaHooks();installTransportDiagnostics();installWebRtcDiagnostics();tryEnableVideoInput();syncProactiveToggle();pumpDomHeartbeat();},800);
+  setInterval(function(){installMediaHooks();installTransportDiagnostics();installWebRtcDiagnostics();tryEnableVideoInput();prepareScreenControls();pumpDomHeartbeat();},800);
   setInterval(function(){if(state.enabled)pollRtcVideoStats();},1000);
   setInterval(function(){if(state.enabled)scanPageErrors();},PAGE_ERROR_SCAN_MS);
   diag('ENGINE_INSTALLED',{version:VERSION,transport:'camera-gum',cameraBeforeStart:false,cameraAfterStartProgress:true,singleCameraClick:false,maxCameraTapAttempts:MAX_CAMERA_TAP_ATTEMPTS,displayMediaPassiveFallback:true,silentAudioWhenMicDisabled:true,pageDiagnostics:true,networkDiagnostics:true});

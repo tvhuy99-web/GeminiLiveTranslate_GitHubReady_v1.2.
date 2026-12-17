@@ -18,14 +18,8 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Dedicated Gemini Live client for visual-only, real-time screen description.
- *
- * Important invariant: this client has no audio-input API. Model audio output stays enabled.
- *
- * Gemini Live video frames do not start reasoning by themselves, so every server-bound frame is
- * immediately followed by a short text heartbeat. A second pair is never sent until the previous
- * model turn reports turnComplete. Frames captured while the model is speaking replace one local
- * pending frame, so stale visual frames never build up in the WebSocket queue.
+ * Bidi screen description. Proactive sessions stream frames without text prompts.
+ * In prompted mode only the newest pending frame is kept until the model is idle.
  *
  * Live WebSocket connections are periodically rotated by the server. Session resumption is always
  * enabled, the newest resumable handle is retained in memory, and GoAway rotates only after the
@@ -114,8 +108,8 @@ internal class GeminiScreenDescriptionLiveClient(
         logger.log(
             2,
             TAG,
-            "Mở Gemini Live visual-only generation=$generation reason=$reason model=$model " +
-                "resume=${!resumptionHandle.isNullOrBlank()} output=AUDIO micInput=false",
+            "Mở Gemini Live generation=$generation reason=$reason model=$model " +
+                "resume=${!resumptionHandle.isNullOrBlank()} output=AUDIO proactiveVideo=$proactiveVideo",
         )
 
         val newSocket = runCatching {
@@ -295,7 +289,7 @@ internal class GeminiScreenDescriptionLiveClient(
             logger.log(
                 3,
                 TAG,
-                "Đã gửi serverFrame=$sentFrames accepted=${acceptedFrames.get()} jpegBytes=${frame.size} micInput=false proactiveVideo=$proactiveVideo",
+                "Đã gửi serverFrame=$sentFrames accepted=${acceptedFrames.get()} jpegBytes=${frame.size} proactiveVideo=$proactiveVideo",
             )
         }
 
@@ -372,7 +366,7 @@ internal class GeminiScreenDescriptionLiveClient(
                     2,
                     TAG,
                     "Setup hoàn tất generation=$generation resumed=$wasReconnect; " +
-                        "chờ frame rồi gửi frame+heartbeat, micInput=false",
+                        "sẵn sàng nhận hình ảnh, proactiveVideo=$proactiveVideo",
                 )
                 listener.onSetupComplete()
                 drainPendingAfterTurn()
@@ -420,7 +414,7 @@ internal class GeminiScreenDescriptionLiveClient(
                         }
                 }
             }
-            if (serverContent.optBoolean("turnComplete", false)) {
+            if (isTurnFinished(model, serverContent)) {
                 turnInFlight.set(false)
                 listener.onTurnComplete()
                 if (goAwayRequested.get()) {
@@ -627,7 +621,18 @@ internal class GeminiScreenDescriptionLiveClient(
             )
             .toString()
 
-        internal fun systemInstruction(outputLanguage: String): String = """
+        internal fun isTurnFinished(model: String, content: JSONObject): Boolean {
+            if (model == "gemini-4-live") {
+                val status = content.optString("interactionStatus").ifBlank { content.optString("interaction_status") }
+                when (status.uppercase()) {
+                    "IN_PROGRESS" -> return false
+                    "IDLE" -> return true
+                }
+            }
+            return content.optBoolean("turnComplete", false) || content.optBoolean("turn_complete", false)
+        }
+
+        internal fun systemInstruction(outputLanguage: String, micEnabled: Boolean = false): String = """
             Bạn là hệ thống thuyết minh hình ảnh theo thời gian thực dành cho người đang xem màn hình.
 
             MỤC TIÊU
@@ -637,7 +642,7 @@ internal class GeminiScreenDescriptionLiveClient(
             - Phản hồi sớm, không tích lũy nhiều sự kiện rồi mới nói, và luôn ưu tiên diễn biến mới nhất để không tụt sau video.
 
             QUY TẮC BẮT BUỘC
-            1. Bạn chỉ nhận thông tin hình ảnh. Không giả định rằng bạn nghe được lời thoại, âm nhạc, tiếng động hoặc microphone.
+            1. ${if (micEnabled) "Lắng nghe yêu cầu từ micro và trả lời khi được hỏi. Không coi âm thanh xung quanh là âm thanh của video." else "Bạn chỉ nhận thông tin hình ảnh. Không giả định rằng bạn nghe được lời thoại, âm nhạc, tiếng động hoặc microphone."}
             2. Không suy đoán nội dung âm thanh từ chuyển động môi hay từ bối cảnh hình ảnh.
             3. Xem các khung hình là một video liên tục. Giữ ngữ cảnh giữa các khung hình thay vì mô tả mỗi ảnh như ảnh độc lập.
             4. Chỉ nói khi xuất hiện thông tin mới hoặc thay đổi có ý nghĩa. Nếu không có gì đáng kể, hãy im lặng.
@@ -657,7 +662,7 @@ internal class GeminiScreenDescriptionLiveClient(
             - Biểu cảm và cử chỉ chỉ khi chúng nhìn thấy đủ rõ và thực sự có ý nghĩa.
 
             NHỊP THUYẾT MINH
-            - Mỗi heartbeat chỉ là một nhịp quan sát, không phải yêu cầu bắt buộc phải nói.
+            - Mô tả ngắn gọn cảnh đầu tiên. Sau đó chỉ nói khi có thay đổi đáng kể.
             - Nếu cảnh gần như không đổi so với mô tả gần nhất, hãy kết thúc lượt mà không tạo lời nói.
             - Nếu đang có nhiều thay đổi, ưu tiên thông tin mới nhất và quan trọng nhất.
             - Không kéo dài một mô tả cũ khi cảnh đã chuyển sang sự kiện mới.

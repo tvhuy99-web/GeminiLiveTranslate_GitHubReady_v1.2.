@@ -22,19 +22,32 @@ public final class DubMixer {
     private final List<Clip> clips;
     private final float original, ducked, voice;
     private final boolean queue;
+    private final boolean smoothMode;
     private final int rate;
+    private final float gainStep;
+    private float currentGain;
     private int next;
     private long frame, start, duckUntil;
     private short[] samples;
     private int speechRate;
 
     public DubMixer(List<Clip> clips, float original, float ducked, float voice, boolean queue, int rate) {
+        this(clips, original, ducked, voice, queue, rate, false);
+    }
+
+    public DubMixer(
+            List<Clip> clips, float original, float ducked, float voice,
+            boolean queue, int rate, boolean smoothMode) {
         this.clips = clips;
         this.original = original;
         this.ducked = ducked;
         this.voice = voice;
         this.queue = queue;
         this.rate = rate;
+        this.smoothMode = smoothMode;
+        this.currentGain = original;
+        int rampFrames = Math.max(1, rate / 50); // ~20ms smooth ducking transition
+        this.gainStep = Math.abs(original - ducked) / rampFrames;
     }
 
     public void mix(ByteBuffer input, ByteBuffer output, int channels) throws IOException {
@@ -45,9 +58,20 @@ public final class DubMixer {
             }
             while (next < clips.size() && clips.get(next).startUs <= nowUs && (!queue || samples == null)) {
                 Clip clip = clips.get(next++);
-                load(clip.file);
-                start = frame;
-                duckUntil = nowUs + clip.duckUs;
+                if (smoothMode) {
+                    try {
+                        load(clip.file);
+                        start = frame;
+                        long realDuckUs = (long) samples.length * 1_000_000L / speechRate + 10_000_000L; // Hold ducked 10s without pumping
+                        duckUntil = Math.max(duckUntil, nowUs + realDuckUs);
+                    } catch (IOException ignored) {
+                        samples = null;
+                    }
+                } else {
+                    load(clip.file);
+                    start = frame;
+                    duckUntil = nowUs + clip.duckUs;
+                }
             }
             float speech = 0;
             if (samples != null) {
@@ -56,7 +80,18 @@ public final class DubMixer {
                 int j = Math.min(i + 1, samples.length - 1);
                 speech = (float) (samples[i] + (samples[j] - samples[i]) * (position - i)) * voice;
             }
-            float gain = nowUs < duckUntil ? ducked : original;
+            float targetGain = nowUs < duckUntil ? ducked : original;
+            float gain;
+            if (smoothMode && gainStep > 0f) {
+                if (currentGain < targetGain) {
+                    currentGain = Math.min(targetGain, currentGain + gainStep);
+                } else if (currentGain > targetGain) {
+                    currentGain = Math.max(targetGain, currentGain - gainStep);
+                }
+                gain = currentGain;
+            } else {
+                gain = targetGain;
+            }
             for (int c = 0; c < channels; c++) {
                 int value = Math.round(input.getShort() * gain + speech);
                 output.putShort((short) Math.max(-32768, Math.min(32767, value)));

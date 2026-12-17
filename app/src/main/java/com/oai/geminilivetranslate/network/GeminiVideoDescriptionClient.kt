@@ -620,12 +620,24 @@ class GeminiVideoDescriptionClient(
                         usage = interaction?.optJSONObject("usage") ?: event.optJSONObject("usage")
                         completed = true
                     }
+                    "interaction.failed", "error" -> {
+                        val errObj = event.optJSONObject("error")
+                            ?: event.optJSONObject("interaction")?.optJSONObject("error")
+                        val errMsg = errObj?.optString("message")?.takeIf(String::isNotBlank)
+                            ?: sanitizeForLog(data, 400)
+                        logger.log(0, TAG, "Stream event=$eventType mode=$mode outputChars=${output.length} error=$errMsg")
+                        error("Gemini stream error ($eventType): $errMsg")
+                    }
                 }
             }
         }
         throwIfCancelled()
         if (!completed) {
-            error("Luồng Gemini bị ngắt trước khi interaction.completed")
+            if (output.isNotBlank()) {
+                logger.log(1, TAG, "Stream kết thúc thiếu interaction.completed nhưng đã có ${output.length} ký tự, vẫn chấp nhận nội dung")
+            } else {
+                error("Luồng Gemini bị ngắt trước khi interaction.completed")
+            }
         }
         val finalText = output.toString().trim()
         if (finalText.isBlank()) error("Gemini không trả nội dung mô tả video")
@@ -734,15 +746,24 @@ class GeminiVideoDescriptionClient(
             "Timeline validate returned=${items.length()} parsed=${parsed.size} errors=${errors.size} firstStart=${parsed.firstOrNull()?.startSeconds ?: -1.0} lastEnd=${validation.lastEndSeconds} duration=$durationSeconds endCoverage=${String.format(java.util.Locale.US, "%.3f", validation.endCoverage)} errorsPreview=${errors.take(12).joinToString(" | ").ifBlank { "none" }}",
         )
 
+        val usable = parsed.filter { it.text.isNotBlank() }
+        if (usable.isEmpty()) {
+            error("Gemini không tạo mục mô tả hợp lệ nào")
+        }
         if (errors.isNotEmpty()) {
-            error("Kết quả mô tả theo thời gian không hợp lệ: ${errors.take(6).joinToString("; ")}")
+            logger.log(1, TAG_VALIDATE, "Chấp nhận kết quả timeline với ${errors.size} cảnh báo (giữ ${usable.size} mục)")
         }
 
-        return parsed.map { item ->
+        var prevEnd = 0.0
+        return usable.mapIndexed { pos, item ->
+            val start = if (item.startSeconds.isFinite()) item.startSeconds.coerceIn(0.0, durationSeconds) else prevEnd
+            val endRaw = if (item.endSeconds.isFinite()) item.endSeconds.coerceIn(0.0, durationSeconds) else start
+            val end = if (endRaw >= start) endRaw else start
+            prevEnd = end
             TimelineItem(
-                index = item.index,
-                startSeconds = item.startSeconds.coerceAtLeast(0.0),
-                endSeconds = item.endSeconds.coerceAtMost(durationSeconds),
+                index = if (item.index > 0) item.index else pos + 1,
+                startSeconds = start,
+                endSeconds = end,
                 text = item.text,
             )
         }

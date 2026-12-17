@@ -51,6 +51,7 @@ object AiStudioWebSessionR11SubmitTargetFix {
                 el&&el.getAttribute&&el.getAttribute('title')||'',
                 el&&el.getAttribute&&el.getAttribute('data-tooltip')||'',
                 el&&el.getAttribute&&el.getAttribute('data-testid')||'',
+                el&&el.getAttribute&&el.getAttribute('data-test')||'',
                 el&&el.getAttribute&&el.getAttribute('data-test-id')||'',
                 icon&&icon.textContent||''
               ].join(' ').replace(/\s+/g,' ').trim().slice(0,500);
@@ -247,6 +248,8 @@ object AiStudioWebSessionR11SubmitTargetFix {
                 if(isDisabled)score-=5000;
                 if(provenButton&&provenButton===b&&b.isConnected)score+=10000;
                 if(composerRoot&&composerRoot.contains&&composerRoot.contains(b))score+=3500;
+                if(b.closest&&b.closest('ms-run-button'))score+=4500;
+                if(b.classList&&b.classList.contains('ctrl-enter-submits'))score+=1500;
                 if(String(b.getAttribute&&b.getAttribute('type')||'').toLowerCase()==='submit')score+=1600;
                 if(/(^|\b)(send|gửi)(\b|$)/i.test(label))score+=1800;
                 if(/(^|\b)(run|submit|chạy)(\b|$)/i.test(label))score+=1000;

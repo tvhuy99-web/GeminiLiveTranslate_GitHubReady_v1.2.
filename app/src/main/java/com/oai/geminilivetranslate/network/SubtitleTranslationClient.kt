@@ -65,7 +65,7 @@ class SubtitleTranslationClient(
             }
         }
         val prompt = buildPrompt(payload)
-        val schema = buildSchema(cues.size)
+        val schema = buildSchema()
         val requestJson = JSONObject()
             .put("model", AppPreferences.SUBTITLE_TRANSLATE_MODEL)
             .put("store", false)
@@ -297,18 +297,20 @@ class SubtitleTranslationClient(
             "Validate structured output expected=${source.size} returned=${translations.length()} unique=${resultById.size} missing=${missingIds.size} duplicate=${duplicateIds.size} unknown=${unknownIds.size} blank=${blankIds.size} missingIds=${compactIds(missingIds)} duplicateIds=${compactIds(duplicateIds)} unknownIds=${compactIds(unknownIds)} blankIds=${compactIds(blankIds)}",
         )
 
+        if (resultById.isEmpty()) {
+            error("Gemini không trả bản dịch hợp lệ nào")
+        }
         if (!valid) {
-            error(
-                "Kết quả dịch không hợp lệ: expected=${source.size}, returned=${translations.length()}, missing=${missingIds.size}, duplicate=${duplicateIds.size}, unknown=${unknownIds.size}, blank=${blankIds.size}"
-            )
+            logger.log(1, TAG, "Chấp nhận bản dịch phụ đề nới lỏng: thiếu/trống sẽ giữ tạm câu gốc")
         }
 
         return source.map { cue ->
-            Item(cue.index, resultById.getValue(cue.index))
+            val translated = resultById[cue.index]?.takeIf(String::isNotBlank)
+            Item(cue.index, translated ?: cue.text)
         }
     }
 
-    private fun buildSchema(cueCount: Int): JSONObject =
+    private fun buildSchema(): JSONObject =
         JSONObject()
             .put("type", "object")
             .put(
@@ -317,8 +319,6 @@ class SubtitleTranslationClient(
                     "translations",
                     JSONObject()
                         .put("type", "array")
-                        .put("minItems", cueCount)
-                        .put("maxItems", cueCount)
                         .put(
                             "items",
                             JSONObject()

@@ -369,10 +369,21 @@ internal object AiStudioBidiJspbCodec {
      * Extracts SID from handshake body like `[[0,["c","<SID>","",8]]]` (with or without length prefix).
      */
     fun parseHandshakeSid(rawBody: String): String? {
-        val trimmed = rawBody.trim()
-        if (trimmed.isEmpty()) return null
-        val parsed = parseLengthPrefixedFrames(trimmed)
-        val candidates = if (parsed.frames.isNotEmpty()) parsed.frames else listOf(trimmed)
+        if (rawBody.isBlank()) return null
+        // Do NOT trim trailing newline before length-prefixed framing: Google's WebChannel
+        // length header counts the trailing '\n' at the end of the JSON line.
+        val parsed = parseLengthPrefixedFrames(rawBody)
+        val candidates = if (parsed.frames.isNotEmpty()) {
+            parsed.frames
+        } else {
+            val trimmed = rawBody.trim()
+            val nl = trimmed.indexOf('\n')
+            if (nl > 0 && trimmed.substring(0, nl).trim().toIntOrNull() != null) {
+                listOf(trimmed.substring(nl + 1).trim())
+            } else {
+                listOf(trimmed)
+            }
+        }
         for (frame in candidates) {
             val arr = runCatching { JSONArray(normalizeSparseJson(frame)) }.getOrNull() ?: continue
             for (i in 0 until arr.length()) {

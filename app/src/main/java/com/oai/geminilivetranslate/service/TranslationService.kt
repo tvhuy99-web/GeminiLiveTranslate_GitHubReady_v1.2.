@@ -38,6 +38,7 @@ import com.oai.geminilivetranslate.core.SessionUiState
 import com.oai.geminilivetranslate.core.SettingsPolicy
 import com.oai.geminilivetranslate.core.SrtParser
 import com.oai.geminilivetranslate.core.SourceMode
+import com.oai.geminilivetranslate.core.GeminiSentences
 import com.oai.geminilivetranslate.core.SubtitleStore
 import com.oai.geminilivetranslate.core.TimelineWavMixer
 import com.oai.geminilivetranslate.core.WavWriter
@@ -1229,6 +1230,7 @@ class TranslationService : LifecycleService() {
                 return
             }
         }
+        if (isTranscribeMode() && currentMode == SourceMode.FILE) return
         transcript.trim().takeIf(String::isNotBlank)?.let(store::append)
     }
 
@@ -1851,7 +1853,7 @@ class TranslationService : LifecycleService() {
                 val sourceBytes = sourceSizeBytes(uri)
                 logger.log(2, "TranscribeFile", "Bắt đầu xử lý name=$name mime=$mimeType video=$video sourceBytes=$sourceBytes")
 
-                var durationMs = runCatching { mediaDurationMs(uri) }.getOrDefault(0L)
+                val durationMs = runCatching { mediaDurationMs(uri) }.getOrDefault(0L)
                 if (durationMs > MAX_TRANSCRIBE_FILE_DURATION_MS) error("Tệp dài quá 30 phút. Hãy cắt tệp ngắn hơn rồi thử lại")
 
                 val aiStudioMode = AiStudioLiveBackendPolicy.preferAiStudio(this@TranslationService)
@@ -1887,7 +1889,6 @@ class TranslationService : LifecycleService() {
                     val audioMs = mediaDurationMs(Uri.fromFile(wav))
                     check(audioMs > 0L) { "Không đọc được thời lượng âm thanh" }
                     check(audioMs <= MAX_TRANSCRIBE_FILE_DURATION_MS) { "Tệp dài quá 30 phút" }
-                    if (durationMs <= 0L) durationMs = audioMs
                     runWithGeminiKeyFailover("chép lời tệp") { candidateKey, keyIndex, keyCount ->
                         val c = GeminiFileTranscribeClient(candidateKey, logger)
                         try {
@@ -1910,16 +1911,20 @@ class TranslationService : LifecycleService() {
                     }
                 }
 
-                val cues = buildTranscriptionCues(result.words, speakerDiarization)
-                if (cues.isNotEmpty()) subtitles.replaceTimed(cues) else {
-                    subtitles.reset()
-                    result.text.trim().takeIf(String::isNotBlank)?.let { subtitles.appendTimed(it, 0L, durationMs.coerceAtLeast(1_000L)) }
+                transcribePlainText = result.text
+                val cues = GeminiSentences.align(result.text, result.words).mapIndexed { index, span ->
+                    SubtitleStore.Cue(index + 1, span.startMs, span.endMs, span.text)
                 }
-                transcribePlainText = if (speakerDiarization && cues.isNotEmpty()) subtitles.plainText() else result.text.trim().ifBlank { subtitles.plainText() }
+                subtitles.replaceTimed(cues)
                 fileInputEnded = true
-                updateState { it.copy(transcript = transcribePlainText.takeLast(MAX_TRANSCRIPT_CHARS), status = "Đã hoàn tất chép lời", progressPercent = 100) }
+                val completion = when {
+                    result.text.isBlank() -> "Gemini không trả về văn bản"
+                    cues.isEmpty() -> "Chỉ có văn bản. Không đủ dấu kết câu hoặc mốc thời gian khớp từ Gemini"
+                    else -> "Đã hoàn tất chép lời"
+                }
+                updateState { it.copy(transcript = transcribePlainText.takeLast(MAX_TRANSCRIPT_CHARS), status = completion, progressPercent = 100) }
                 logger.log(2, "TranscribeFile", "Hoàn tất toàn bộ totalElapsedMs=${SystemClock.elapsedRealtime()-totalStartedAt} chars=${transcribePlainText.length} words=${result.words.size} cues=${cues.size} backend=${if (aiStudioMode) "aistudio-file" else "gemini-api"}")
-                stopTranslation("Đã hoàn tất chép lời")
+                stopTranslation(completion)
             } catch (error: Throwable) {
                 if (error is kotlinx.coroutines.CancellationException) return@launch
                 logger.log(0, "TranscribeFile", "Chép lời tệp thất bại elapsedMs=${SystemClock.elapsedRealtime()-totalStartedAt}", error)
@@ -2001,58 +2006,6 @@ class TranslationService : LifecycleService() {
             "3gp", "3gpp", "mkv" -> true
             else -> false
         }
-
-    private fun buildTranscriptionCues(
-        words: List<GeminiFileTranscribeClient.WordInfo>,
-        diarization: Boolean,
-    ): List<SubtitleStore.Cue> {
-        if (words.isEmpty()) return emptyList()
-        val speakerLabels = linkedMapOf<String, String>()
-
-        fun label(raw: String?): String? {
-            if (!diarization || raw.isNullOrBlank()) return null
-            return speakerLabels.getOrPut(raw) { "Người nói ${speakerLabels.size + 1}" }
-        }
-
-        val cues = ArrayList<SubtitleStore.Cue>()
-        var group = ArrayList<GeminiFileTranscribeClient.WordInfo>()
-        var groupSpeaker: String? = null
-
-        fun flush() {
-            if (group.isEmpty()) return
-            val body = normalizeWordSpacing(group.joinToString(" ") { it.text })
-            val speaker = label(groupSpeaker)
-            val text = if (speaker == null) body else "$speaker: $body"
-            cues += SubtitleStore.Cue(
-                index = cues.size + 1,
-                startMs = group.first().startMs,
-                endMs = group.last().endMs.coerceAtLeast(group.first().startMs + 1L),
-                text = text,
-            )
-            group = ArrayList()
-            groupSpeaker = null
-        }
-
-        words.sortedBy { it.startMs }.forEach { word ->
-            val speakerChanged = diarization && group.isNotEmpty() && word.speaker != groupSpeaker
-            val tooLong = group.isNotEmpty() && (
-                word.endMs - group.first().startMs >= 5_500L ||
-                    group.size >= 14 ||
-                    group.sumOf { it.text.length + 1 } >= 84
-                )
-            if (speakerChanged || tooLong) flush()
-            if (group.isEmpty()) groupSpeaker = word.speaker
-            group += word
-        }
-        flush()
-        return cues
-    }
-
-    private fun normalizeWordSpacing(value: String): String = value
-        .replace(Regex("\\s+([,.;:!?%])"), "\$1")
-        .replace(Regex("([\\(\\[\\{])\\s+"), "\$1")
-        .replace(Regex("\\s+"), " ")
-        .trim()
 
     private fun launchSource() {
         if (sourceStarted || !_state.value.running) return

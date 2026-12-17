@@ -3,6 +3,7 @@ package com.oai.geminilivetranslate.network
 import android.content.ContentResolver
 import android.net.Uri
 import android.os.SystemClock
+import com.oai.geminilivetranslate.core.GeminiSentences
 import com.oai.geminilivetranslate.core.AppPreferences
 import com.oai.geminilivetranslate.core.SessionLogger
 import okhttp3.MediaType
@@ -22,16 +23,9 @@ class GeminiFileTranscribeClient(
     private val apiKey: String,
     private val logger: SessionLogger,
 ) {
-    data class WordInfo(
-        val text: String,
-        val speaker: String?,
-        val startMs: Long,
-        val endMs: Long,
-    )
-
     data class Result(
         val text: String,
-        val words: List<WordInfo>,
+        val words: List<GeminiSentences.Span>,
     )
 
     private data class UploadSource(
@@ -339,7 +333,7 @@ class GeminiFileTranscribeClient(
 
     private fun parseResult(root: JSONObject): Result {
         val textParts = ArrayList<String>()
-        val words = ArrayList<WordInfo>()
+        val words = ArrayList<GeminiSentences.Span>()
         val steps = root.optJSONArray("steps")
         if (steps != null) {
             for (i in 0 until steps.length()) {
@@ -355,12 +349,10 @@ class GeminiFileTranscribeClient(
                         val annotation = annotations.optJSONObject(k) ?: continue
                         if (annotation.optString("type") != "word_info") continue
                         val word = annotation.optString("text").trim()
-                        if (word.isBlank()) continue
-                        words += WordInfo(
-                            text = word,
-                            speaker = annotation.optString("speaker").takeIf(String::isNotBlank),
-                            startMs = parseOffsetMs(annotation.optString("start_offset")),
-                            endMs = parseOffsetMs(annotation.optString("end_offset")),
+                        words += GeminiSentences.Span(
+                            word,
+                            parseOffsetMs(annotation.optString("start_offset")),
+                            parseOffsetMs(annotation.optString("end_offset")),
                         )
                     }
                 }
@@ -386,8 +378,9 @@ class GeminiFileTranscribeClient(
     }
 
     private fun parseOffsetMs(raw: String): Long {
-        val value = raw.trim().removeSuffix("s").toDoubleOrNull() ?: return 0L
-        return (value * 1_000.0).toLong().coerceAtLeast(0L)
+        val value = raw.trim().removeSuffix("s").toDoubleOrNull() ?: return -1L
+        if (!value.isFinite() || value < 0 || value > Long.MAX_VALUE / 1000.0) return -1L
+        return kotlin.math.round(value * 1_000.0).toLong()
     }
 
     private class ProgressStreamRequestBody(

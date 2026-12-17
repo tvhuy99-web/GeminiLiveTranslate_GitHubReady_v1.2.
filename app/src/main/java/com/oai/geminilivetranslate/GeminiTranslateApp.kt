@@ -36,7 +36,7 @@ class GeminiTranslateApp : Application() {
 
         val logger = SessionLogger(this, AppPreferences(this))
         val connectionMode = AiConnectionModeStore(this).load()
-        val videoModel = AiApiSettingsStore(this).load().geminiModel
+        val apiSettings = AiApiSettingsStore(this).load()
         DiagnosticContext.updateAll(mapOf(
             "app.versionName" to BuildConfig.VERSION_NAME,
             "app.versionCode" to BuildConfig.VERSION_CODE,
@@ -49,7 +49,7 @@ class GeminiTranslateApp : Application() {
         logger.log(
             2,
             "App",
-            "Khởi động ứng dụng version=${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE}) api=${Build.VERSION.SDK_INT} device=${Build.MANUFACTURER}/${Build.MODEL} connectionMode=$connectionMode models={${AiFunctionModelCatalog.summary(videoModel)}}",
+            "Khởi động ứng dụng version=${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE}) api=${Build.VERSION.SDK_INT} device=${Build.MANUFACTURER}/${Build.MODEL} connectionMode=$connectionMode models={${AiFunctionModelCatalog.summary(apiSettings)}}",
         )
 
         val previous = Thread.getDefaultUncaughtExceptionHandler()

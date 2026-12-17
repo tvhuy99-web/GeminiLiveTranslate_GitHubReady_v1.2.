@@ -613,7 +613,7 @@ internal class AiStudioWebRealtimeClient(
             put("X-Goog-AuthUser", auth.authUser)
             put("X-User-Agent", "grpc-web-javascript/0.1")
             if (auth.visitId.isNotBlank()) put("X-Aistudio-Visit-Id", auth.visitId)
-            if (auth.ext519733851Bin.isNotBlank()) put("X-Goog-Ext-519733851-Bin", auth.ext519733851Bin)
+            auth.ext519733851Bin?.takeIf { it.isNotBlank() }?.let { put("X-Goog-Ext-519733851-Bin", it) }
         }
 
         // Probe A: ListModels to inspect bidiGenerateContent models, accessModes, and voices for this account
@@ -699,7 +699,7 @@ internal class AiStudioWebRealtimeClient(
                 2,
                 TAG,
                 "DIAG_WAA_PROOF_PROBE status=${res.status} proofLen=${probeProof.length} " +
-                    "extBinLen=${auth.ext519733851Bin.length} body=${res.body.take(260)}",
+                    "extBinLen=${auth.ext519733851Bin?.length ?: 0} body=${res.body.take(260)}",
             )
         }.onFailure { err ->
             logger.log(1, TAG, "DIAG_WAA_PROOF_PROBE_ERR err=${err.message}")

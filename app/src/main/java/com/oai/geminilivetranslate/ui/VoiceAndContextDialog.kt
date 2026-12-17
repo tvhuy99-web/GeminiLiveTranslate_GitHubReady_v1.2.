@@ -127,6 +127,7 @@ object VoiceAndContextDialog {
 
         var proactiveVideoCheckBox: CheckBox? = null
         var liveMicCheckBox: CheckBox? = null
+        var liveCameraCheckBox: CheckBox? = null
         val liveModelOptions = listOf(
             AppPreferences.SCREEN_DESCRIPTION_MODEL_GEMINI_LIVE_1 to "Gemini Live 1",
             AppPreferences.SCREEN_DESCRIPTION_MODEL_GEMINI_4_LIVE to "Gemini 4 Live",
@@ -176,6 +177,13 @@ object VoiceAndContextDialog {
                 isChecked = preferences.loadLiveMicEnabled()
             }
             root.addView(liveMicCheckBox)
+
+            liveCameraCheckBox = CheckBox(activity).apply {
+                text = "Dùng camera sau (mô tả xung quanh)"
+                minHeight = dp(48)
+                isChecked = preferences.loadLiveCameraEnabled()
+            }
+            root.addView(liveCameraCheckBox)
         }
 
         val contextLabel = TextView(activity).apply {
@@ -415,6 +423,7 @@ object VoiceAndContextDialog {
                     preferences.setLiveDescriptionPrompt(textValue)
                     proactiveVideoCheckBox?.let { preferences.setProactiveVideoEnabled(it.isChecked) }
                     liveMicCheckBox?.let { preferences.setLiveMicEnabled(it.isChecked) }
+                    liveCameraCheckBox?.let { preferences.setLiveCameraEnabled(it.isChecked) }
                     preferences.setScreenDescriptionLiveModel(selectedLiveModel)
                 } else {
                     preferences.setTranslateVoiceLanguage(selectedLanguage)

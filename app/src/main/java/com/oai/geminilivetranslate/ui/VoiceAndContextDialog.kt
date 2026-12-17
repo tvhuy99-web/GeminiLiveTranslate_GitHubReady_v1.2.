@@ -144,7 +144,7 @@ object VoiceAndContextDialog {
             root.addView(liveModelLabel)
 
             val liveModelSpinner = Spinner(activity).apply {
-                minHeight = dp(48)
+                minimumHeight = dp(48)
                 contentDescription = "Chọn mô hình mô tả thời gian thực"
                 adapter = ArrayAdapter(
                     activity,

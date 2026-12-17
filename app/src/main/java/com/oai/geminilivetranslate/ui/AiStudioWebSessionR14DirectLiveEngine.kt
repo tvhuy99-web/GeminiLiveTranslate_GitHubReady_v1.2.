@@ -121,6 +121,36 @@ object AiStudioWebSessionR14DirectLiveEngine {
       emit('INTERACTION_REQ_SHAPE',{n:state.interactionReqShapesLogged,via:via||'?',method:String(method||''),bodyType:t,chars:typeof s==='string'?s.length:-1,keys:keys,reqShape:reqShape});
     }catch(_){}
   }
+  function shapeStreamText(txt){
+    const s=String(txt||'');
+    const trimmed=s.trim();
+    if(trimmed.charAt(0)==='['||trimmed.charAt(0)==='{'){
+      try{return shapeVal(JSON.parse(trimmed),0).slice(0,800);}catch(_){return 'raw-json#'+trimmed.length;}
+    }
+    if(s.indexOf('req0___data__=')>=0){
+      try{
+        const sp=new URLSearchParams(s);
+        const cnt=sp.get('count')||'';
+        const ofs=sp.get('ofs')||'';
+        const d0=sp.get('req0___data__');
+        let sh0='';
+        if(d0){try{sh0=shapeVal(JSON.parse(d0),0).slice(0,720);}catch(_){sh0='d0-raw#'+d0.length;}}
+        let videoSh='';
+        let i=0;
+        while(i<30){
+          const di=sp.get('req'+i+'___data__');
+          if(!di)break;
+          if(di.indexOf('image/jpeg')>=0||di.indexOf('image\/jpeg')>=0){
+            try{videoSh=' video@req'+i+'='+shapeVal(JSON.parse(di),0).slice(0,200);}catch(_){}
+            break;
+          }
+          i++;
+        }
+        return 'count='+cnt+' ofs='+ofs+' req0='+sh0+videoSh;
+      }catch(_){return 'qs-err#'+s.length;}
+    }
+    return s.slice(0,220).replace(/[A-Za-z0-9+/=_-]{32,}/g,'<b64>');
+  }
   function wrapInteractionReadableStream(body){
     try{
       if(!body||typeof body.pipeThrough!=='function'||typeof TransformStream!=='function')return body;
@@ -128,26 +158,22 @@ object AiStudioWebSessionR14DirectLiveEngine {
       const ts=new TransformStream({
         transform:function(chunk,controller){
           try{
-            if(state.interactionStreamChunksLogged<5){
+            const isBytes=chunk instanceof Uint8Array||ArrayBuffer.isView(chunk)||chunk instanceof ArrayBuffer;
+            let bytes=-1,kind=chunk==null?'null':(chunk.constructor&&chunk.constructor.name||typeof chunk),txt='';
+            if(isBytes){
+              const view=chunk instanceof ArrayBuffer?new Uint8Array(chunk):new Uint8Array(chunk.buffer,chunk.byteOffset,chunk.byteLength);
+              bytes=view.byteLength;
+              txt=decoder.decode(view,{stream:false});
+            }else if(typeof chunk==='string'){
+              bytes=chunk.length;
+              txt=chunk;
+            }
+            const hasSetup=txt.indexOf('models%2F')>=0||txt.indexOf('models/')>=0;
+            const hasVideo=txt.indexOf('image%2Fjpeg')>=0||txt.indexOf('image/jpeg')>=0;
+            if(state.interactionStreamChunksLogged<4||hasSetup||(hasVideo&&state.interactionStreamChunksLogged<7)){
               state.interactionStreamChunksLogged++;
               const n=state.interactionStreamChunksLogged;
-              const isBytes=chunk instanceof Uint8Array||ArrayBuffer.isView(chunk)||chunk instanceof ArrayBuffer;
-              let bytes=-1,kind=chunk==null?'null':(chunk.constructor&&chunk.constructor.name||typeof chunk),reqShape='';
-              if(isBytes){
-                const view=chunk instanceof ArrayBuffer?new Uint8Array(chunk):new Uint8Array(chunk.buffer,chunk.byteOffset,chunk.byteLength);
-                bytes=view.byteLength;
-                const txt=decoder.decode(view,{stream:false});
-                const trimmed=txt.trim();
-                if(trimmed.charAt(0)==='['||trimmed.charAt(0)==='{'){
-                  try{reqShape=shapeVal(JSON.parse(trimmed),0).slice(0,420);}catch(_){reqShape='raw-json#'+trimmed.length+':'+trimmed.slice(0,180).replace(/[A-Za-z0-9+/=_-]{32,}/g,'<b64>');}
-                }else{
-                  reqShape=txt.slice(0,220).replace(/[A-Za-z0-9+/=_-]{32,}/g,'<b64>');
-                }
-              }else if(typeof chunk==='string'){
-                bytes=chunk.length;
-                reqShape=chunk.slice(0,220).replace(/[A-Za-z0-9+/=_-]{32,}/g,'<b64>');
-              }
-              emit('INTERACTION_STREAM_CHUNK',{n:n,bytes:bytes,kind:kind,reqShape:reqShape});
+              emit('INTERACTION_STREAM_CHUNK',{n:n,bytes:bytes,kind:kind,setup:hasSetup,video:hasVideo,reqShape:shapeStreamText(txt)});
             }
           }catch(_){}
           controller.enqueue(chunk);

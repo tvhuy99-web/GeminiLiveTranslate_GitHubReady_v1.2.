@@ -525,8 +525,8 @@ internal class GeminiScreenDescriptionLiveClient(
     }
 
     companion object {
-        const val MODEL = "gemini-4-live"
-        const val VERSION = "2026-12-06-gemini-4-live-visual-only-v7-custom-prompt"
+        const val MODEL = "gemini-live-1"
+        const val VERSION = "2026-12-17-gemini-live-1-visual-only-v8-custom-prompt"
         private const val TAG = "LiveScreenDescription"
         private const val HOST = "generativelanguage.googleapis.com"
         private const val DEFAULT_MAX_QUEUED_WIRE_BYTES = 512L * 1024L

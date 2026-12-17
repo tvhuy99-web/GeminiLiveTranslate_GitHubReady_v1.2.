@@ -4,8 +4,8 @@ package com.oai.geminilivetranslate.ui
 object AiStudioWebSessionR17ProductionBootstrap {
     const val VERSION = "2026-09-17-r17.11-start-before-camera-progress"
     const val TRANSLATE_MODEL = "gemini-4-live-translate"
-    const val TRANSCRIBE_MODEL = "gemini-3.5-transcribe-live"
-    const val SCREEN_DESCRIPTION_MODEL = "gemini-4-live"
+    const val TRANSCRIBE_MODEL = "gemini-transcribe-live-1"
+    const val SCREEN_DESCRIPTION_MODEL = "gemini-live-1"
     const val TARGET_MODEL = "function-specific"
 
     val DOCUMENT_START: String = """
@@ -15,8 +15,8 @@ object AiStudioWebSessionR17ProductionBootstrap {
 
   const VERSION='2026-09-17-r17.11-start-before-camera-progress';
   const TRANSLATE_MODEL='gemini-4-live-translate';
-  const TRANSCRIBE_MODEL='gemini-3.5-transcribe-live';
-  const SCREEN_DESCRIPTION_MODEL='gemini-4-live';
+  const TRANSCRIBE_MODEL='gemini-transcribe-live-1';
+  const SCREEN_DESCRIPTION_MODEL='gemini-live-1';
   const state={
     configured:false,transcribeOnly:false,screenDescription:false,targetLanguage:'vi',targetModel:TRANSLATE_MODEL,echoTargetLanguage:false,systemPrompt:'',voiceName:'',proactiveVideo:false,
     instructionApplied:false,streamSelected:false,modelSeen:false,modelVerified:false,modelRouteRequested:false,

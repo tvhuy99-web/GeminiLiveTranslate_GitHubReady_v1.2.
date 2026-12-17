@@ -3,6 +3,7 @@ package com.oai.geminilivetranslate.network
 import android.content.ContentResolver
 import android.net.Uri
 import android.os.SystemClock
+import com.oai.geminilivetranslate.core.AppPreferences
 import com.oai.geminilivetranslate.core.SessionLogger
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
@@ -413,7 +414,7 @@ class GeminiFileTranscribeClient(
     }
 
     companion object {
-        private const val MODEL = "gemini-3.5-transcribe"
+        private const val MODEL = AppPreferences.TRANSCRIBE_FILE_MODEL
         private const val UPLOAD_ENDPOINT = "https://generativelanguage.googleapis.com/upload/v1beta/files"
         private const val INTERACTIONS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/interactions"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()

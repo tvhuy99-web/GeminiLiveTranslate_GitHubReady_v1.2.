@@ -144,7 +144,7 @@ class AiStudioWebSessionR18SourceTest {
         assertFalse(realtime.contains("AiStudioWebSessionAdaptiveRuntime"))
         assertFalse(realtime.contains("AiStudioWebSessionR11SubmitTargetFix"))
 
-        assertTrue(waaHost.contains("val wv = WebView(appContext)"))
+        assertTrue(waaHost.contains("val wv = WebView(activity ?: appContext)"))
         assertTrue(waaHost.contains("Waa/Create"))
         assertTrue(transport.contains("/v1/bidiGenerateContent"))
         assertTrue(transport.contains("BACKCHANNEL_OPEN"))

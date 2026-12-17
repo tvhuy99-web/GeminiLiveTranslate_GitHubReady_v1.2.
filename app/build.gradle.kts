@@ -150,6 +150,10 @@ android {
 }
 
 dependencies {
+    val media3 = "1.7.1"
+    implementation("androidx.annotation:annotation-experimental:1.4.1")
+    implementation("androidx.media3:media3-transformer:$media3")
+    implementation("androidx.media3:media3-effect:$media3")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.activity:activity-ktx:1.10.0")

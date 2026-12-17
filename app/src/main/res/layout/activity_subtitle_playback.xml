@@ -22,12 +22,32 @@
             android:textSize="20sp"
             android:textStyle="bold" />
 
-        <VideoView
-            android:id="@+id/videoView"
+        <Button
+            android:id="@+id/readerButton"
             android:layout_width="match_parent"
-            android:layout_height="220dp"
-            android:contentDescription="Video"
-            android:keepScreenOn="true" />
+            android:layout_height="wrap_content"
+            android:text="Chọn bộ đọc" />
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="220dp">
+
+            <VideoView
+                android:id="@+id/videoView"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:layout_gravity="center"
+                android:contentDescription="Video"
+                android:keepScreenOn="true" />
+
+            <com.oai.geminilivetranslate.ui.CaptionView
+                android:id="@+id/captionView"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:layout_gravity="center"
+                android:importantForAccessibility="no"
+                android:visibility="gone" />
+        </FrameLayout>
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -175,5 +195,18 @@
                 android:textIsSelectable="true"
                 android:textSize="16sp" />
         </ScrollView>
+
+        <CheckBox
+            android:id="@+id/burnCaptions"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:text="Hiển thị phụ đề trên video" />
+
+        <Button
+            android:id="@+id/exportVideoButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Xuất video lồng tiếng" />
     </LinearLayout>
 </ScrollView>

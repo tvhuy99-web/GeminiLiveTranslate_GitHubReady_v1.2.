@@ -312,9 +312,6 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         title("Giọng đọc của điện thoại")
-        rowButton("Chọn bộ đọc") {
-            startActivity(Intent(this, TtsSettingsActivity::class.java))
-        }
         check(
             label = "Ghép các câu ngắn trước khi đọc",
             checked = draft.ttsSmoothEnabled,

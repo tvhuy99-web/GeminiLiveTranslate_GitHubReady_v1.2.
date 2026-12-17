@@ -49,6 +49,40 @@ class RobustTtsEngine(
 
     fun currentEngine(): String? = activeEngine
 
+    private val pendingFiles = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<Boolean>>()
+
+    private fun configureVoice(engine: TextToSpeech, languageTag: String, rate: Float, pitch: Float) {
+        val selection = ttsPreferences.load()
+        val selectedLanguage = selection.languageTag.ifBlank { languageTag.ifBlank { TtsPreferences.DEFAULT_TTS_LANGUAGE } }
+        val localeApplied = setLocale(engine, selectedLanguage)
+        if (!localeApplied && !selectedLanguage.equals(languageTag, ignoreCase = true)) {
+            logger.log(1, "TTS", "Locale TTS đã chọn $selectedLanguage không dùng được; thử locale bản dịch $languageTag")
+            setLocale(engine, languageTag)
+        }
+        applySelectedVoice(engine, selection.voiceName, selectedLanguage)
+        engine.setSpeechRate(rate.coerceIn(0.5f, 3f))
+        engine.setPitch(pitch.coerceIn(0.5f, 2f))
+    }
+
+    suspend fun renderSpeech(text: String, rate: Float, file: java.io.File) {
+        val engine = tts ?: error("Bộ đọc chưa sẵn sàng")
+        check(ready && ttsPreferences.load().enginePackage == configuredEnginePreference)
+        configureVoice(engine, "vi-VN", rate, 1f)
+        val id = UUID.randomUUID().toString()
+        val done = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        pendingFiles[id] = done
+        try {
+            val result = engine.synthesizeToFile(text, Bundle(), file, id)
+            check(result == TextToSpeech.SUCCESS &&
+                kotlinx.coroutines.withTimeoutOrNull(90_000L) { done.await() } == true) {
+                "Bộ đọc không tạo được âm thanh"
+            }
+        } finally {
+            pendingFiles.remove(id)
+            if (!done.isCompleted) engine.stop()
+        }
+    }
+
     fun speak(
         text: String,
         languageTag: String,
@@ -71,15 +105,7 @@ class RobustTtsEngine(
         }
 
         return runCatching {
-            val selectedLanguage = selection.languageTag.ifBlank { languageTag.ifBlank { TtsPreferences.DEFAULT_TTS_LANGUAGE } }
-            val localeApplied = setLocale(engine, selectedLanguage)
-            if (!localeApplied && !selectedLanguage.equals(languageTag, ignoreCase = true)) {
-                logger.log(1, "TTS", "Locale TTS đã chọn $selectedLanguage không dùng được; thử locale bản dịch $languageTag")
-                setLocale(engine, languageTag)
-            }
-            applySelectedVoice(engine, selection.voiceName, selectedLanguage)
-            engine.setSpeechRate(rate.coerceIn(0.5f, 3f))
-            engine.setPitch(pitch.coerceIn(0.5f, 2f))
+            configureVoice(engine, languageTag, rate, pitch)
             val queueMode = if (queue) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
             val utteranceId = "tts-${UUID.randomUUID()}"
             val params = Bundle().apply {
@@ -96,7 +122,7 @@ class RobustTtsEngine(
                 logger.log(
                     3,
                     "TTS",
-                    "Đã xếp câu đọc chars=${text.length} rate=${"%.2f".format(Locale.US, rate)} engine=${activeEngine ?: "default"} language=$selectedLanguage voice=${selection.voiceName.ifBlank { "DEFAULT" }}",
+                    "Đã xếp câu đọc chars=${text.length} rate=${"%.2f".format(Locale.US, rate)} engine=${activeEngine ?: "default"} language=${selection.languageTag} voice=${selection.voiceName.ifBlank { "DEFAULT" }}",
                 )
                 true
             } else {
@@ -303,14 +329,17 @@ class RobustTtsEngine(
                 }
 
                 override fun onDone(utteranceId: String?) {
+                    utteranceId?.let { pendingFiles[it]?.complete(true) }
                     logger.log(3, "TTS", "Hoàn tất utterance id=${utteranceId.orEmpty().take(20)}")
                 }
 
                 override fun onError(utteranceId: String?) {
+                    utteranceId?.let { pendingFiles[it]?.complete(false) }
                     logger.log(1, "TTS", "Utterance lỗi id=${utteranceId.orEmpty().take(20)}")
                 }
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
+                    utteranceId?.let { pendingFiles[it]?.complete(false) }
                     logger.log(1, "TTS", "Utterance lỗi code=$errorCode id=${utteranceId.orEmpty().take(20)}")
                 }
             })

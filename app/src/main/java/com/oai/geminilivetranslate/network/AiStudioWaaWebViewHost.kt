@@ -83,6 +83,7 @@ internal class AiStudioWaaWebViewHost(
     @Volatile private var sniffedVisitId: String = ""
     @Volatile private var sniffedAuthUser: String = "0"
     @Volatile private var sniffedG1Tier: String? = null
+    @Volatile private var sniffedWaaRequestKey: String = ""
     @Volatile private var pageLoaded = false
 
     private val seenClients6Hosts = ConcurrentHashMap.newKeySet<String>()
@@ -220,41 +221,30 @@ internal class AiStudioWaaWebViewHost(
             "WAA_INIT_START waaApiKey=${AiStudioSessionAuthProvider.maskKey(authSnapshot.waaApiKey)} timeoutMs=$timeoutMs",
         )
 
-        // First wait briefly for the real aistudio.google.com page's own native BotGuard VM
-        val nativeWaitMs = timeoutMs.coerceAtMost(6_000L)
-        if (vmReadyLatch.await(nativeWaitMs, TimeUnit.MILLISECONDS) && vmReady.get()) {
-            val elapsed = SystemClock.elapsedRealtime() - startedAt
-            logger.log(2, TAG, "WAA_INIT_COMPLETE source=page_native ms=$elapsed")
-            return
+        // Step 1: POST Waa/Create via Chromium fetch (same TLS/cookies/headers as WebChannel & BotGuard)
+        val reqKey = sniffedWaaRequestKey.ifBlank { WAA_REQUEST_KEY }
+        val createBody = JSONArray().put(reqKey).toString()
+        val createHeaders = linkedMapOf(
+            "Content-Type" to "application/json+protobuf",
+            "X-Goog-Api-Key" to authSnapshot.waaApiKey,
+            "X-Goog-AuthUser" to authSnapshot.authUser,
+            "X-User-Agent" to "grpc-web-javascript/0.1",
+            "Authorization" to authSnapshot.freshAuthorizationHeader(),
+        )
+        logger.log(2, TAG, "WAA_CREATE_TX via=chromium_fetch reqKey=$reqKey sniffed=${sniffedWaaRequestKey.isNotBlank()}")
+        val createResp = wcFetchText(
+            method = "POST",
+            url = WAA_CREATE_URL,
+            headers = createHeaders,
+            body = createBody,
+            timeoutMs = timeoutMs.coerceAtMost(20_000L),
+        )
+        val createMs = SystemClock.elapsedRealtime() - startedAt
+        logger.log(2, TAG, "WAA_CREATE_RX via=chromium_fetch status=${createResp.status} ms=$createMs bodyLen=${createResp.body.length}")
+        if (createResp.status !in 200..299) {
+            throw IOException("WAA_CREATE_HTTP_${createResp.status}: ${createResp.body.take(260)}")
         }
-        if (closed.get()) throw IllegalStateException("WAA_HOST_CLOSED")
-        logger.log(2, TAG, "WAA_PAGE_NATIVE_WAIT_EXPIRED ms=${SystemClock.elapsedRealtime() - startedAt} fallback=manual_waa_create")
-
-        // Fallback Step 1: POST Waa/Create via OkHttp using the dedicated waa-pa API key
-        val createBody = JSONArray().put(WAA_REQUEST_KEY).toString()
-        val createReq = Request.Builder()
-            .url(WAA_CREATE_URL)
-            .post(createBody.toRequestBody("application/json+protobuf".toMediaType()))
-            .header("Content-Type", "application/json+protobuf")
-            .header("X-Goog-Api-Key", authSnapshot.waaApiKey)
-            .header("X-Goog-AuthUser", authSnapshot.authUser)
-            .header("X-User-Agent", "grpc-web-javascript/0.1")
-            .header("Origin", AiStudioSessionAuthProvider.ORIGIN)
-            .header("Referer", AiStudioSessionAuthProvider.REFERER)
-            .header("User-Agent", authSnapshot.userAgent)
-            .header("Cookie", authSnapshot.cookieHeader)
-            .header("Authorization", authSnapshot.freshAuthorizationHeader())
-            .build()
-
-        val rawCreateResp = httpClient.newCall(createReq).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            val ms = SystemClock.elapsedRealtime() - startedAt
-            logger.log(2, TAG, "WAA_CREATE_RX status=${resp.code} ms=$ms bodyLen=${body.length}")
-            if (!resp.isSuccessful) {
-                throw IOException("WAA_CREATE_HTTP_${resp.code}: ${body.take(260)}")
-            }
-            body
-        }
+        val rawCreateResp = createResp.body
 
         // Step 2: Decode +97 obfuscated challenge
         val challenge = decodeWaaChallenge(rawCreateResp)
@@ -805,6 +795,21 @@ internal class AiStudioWaaWebViewHost(
                     }
                 }
 
+                "WAA_PAGE_XHR_OBSERVED" -> {
+                    val urlPath = payload.optString("path", "").take(120)
+                    val hdrNames = payload.optString("headerNames", "").take(200)
+                    val bodyPreview = payload.optString("body", "").take(160)
+                    val extractedKey = payload.optString("reqKey", "").trim()
+                    if (extractedKey.isNotEmpty() && sniffedWaaRequestKey.isBlank()) {
+                        sniffedWaaRequestKey = extractedKey
+                    }
+                    logger.log(
+                        2,
+                        TAG,
+                        "WAA_PAGE_XHR_OBSERVED path=$urlPath headers=[$hdrNames] reqKey=${extractedKey.ifBlank { "none" }} body=$bodyPreview",
+                    )
+                }
+
                 "DIAG" -> {
                     val lvl = payload.optInt("level", 3)
                     logger.log(lvl, TAG, "JS_${payload.optString("stage")} ${payload.optString("msg").take(300)}")
@@ -1051,8 +1056,35 @@ internal class AiStudioWaaWebViewHost(
     };
     const origSetHeader=XMLHttpRequest.prototype.setRequestHeader;
     XMLHttpRequest.prototype.setRequestHeader=function(name,value){
-      try{recordHeader(name,value,'xhr',this.__aisUrl||'');}catch(_){}
+      try{
+        if(!this.__aisHdrs)this.__aisHdrs=[];
+        this.__aisHdrs.push(String(name||'').toLowerCase());
+        recordHeader(name,value,'xhr',this.__aisUrl||'');
+      }catch(_){}
       return origSetHeader.apply(this,arguments);
+    };
+    const origSend=XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send=function(body){
+      try{
+        const u=String(this.__aisUrl||'');
+        if(u.indexOf('waa-pa.clients6.google.com')>=0){
+          const bodyStr=typeof body==='string'?body:'';
+          let rk='';
+          try{
+            const parsed=JSON.parse(bodyStr);
+            if(Array.isArray(parsed)&&typeof parsed[0]==='string'&&parsed[0].length>=8&&parsed[0].length<=48){
+              rk=parsed[0];
+            }
+          }catch(_){}
+          emit('WAA_PAGE_XHR_OBSERVED',{
+            path:u.replace(/^https?:\/\/[^/]+/,'').slice(0,120),
+            headerNames:(this.__aisHdrs||[]).join(','),
+            reqKey:rk,
+            body:bodyStr.slice(0,140)
+          });
+        }
+      }catch(_){}
+      return origSend.apply(this,arguments);
     };
   }catch(_){}
 

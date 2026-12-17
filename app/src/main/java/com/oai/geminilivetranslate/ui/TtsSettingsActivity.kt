@@ -7,6 +7,8 @@ import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.SeekBar
+import kotlin.math.roundToInt
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
@@ -122,6 +124,37 @@ class TtsSettingsActivity : AppCompatActivity() {
         }
         sectionLabel("Giọng đọc", voiceSpinner)
         content.addView(voiceSpinner)
+
+        fun slider(label: String, initial: Float, steps: Int, change: (Float) -> Unit) {
+            val bar = SeekBar(this).apply {
+                id = View.generateViewId()
+                max = steps
+                progress = (initial * 10).roundToInt() - 5
+                minimumHeight = dp(48)
+            }
+            val title = TextView(this).apply {
+                textSize = 17f
+                labelFor = bar.id
+            }
+            fun display(value: Float) {
+                title.text = "$label  ${String.format(java.util.Locale.getDefault(), "%.1f", value)}×"
+                bar.contentDescription = title.text
+            }
+            display(initial)
+            bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(view: SeekBar, progress: Int, fromUser: Boolean) {
+                    val value = (progress + 5) / 10f
+                    display(value)
+                    change(value)
+                }
+                override fun onStartTrackingTouch(view: SeekBar) = Unit
+                override fun onStopTrackingTouch(view: SeekBar) = Unit
+            })
+            content.addView(title)
+            content.addView(bar)
+        }
+        slider("Tốc độ đọc", draft.rate, 25) { draft = draft.copy(rate = it) }
+        slider("Cao độ", draft.pitch, 15) { draft = draft.copy(pitch = it) }
 
         statusText = TextView(this).apply {
             text = "Đang tải..."

@@ -340,8 +340,8 @@ class TtsPreviewSpeaker(
                         }
                     if (voice != null) runCatching { engine.voice = voice }
                 }
-                engine.setSpeechRate(1f)
-                engine.setPitch(1f)
+                engine.setSpeechRate(safe.rate)
+                engine.setPitch(safe.pitch)
                 val utteranceId = "tts-preview-${UUID.randomUUID()}"
                 runCatching {
                     engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {

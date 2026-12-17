@@ -64,10 +64,10 @@ class RobustTtsEngine(
         engine.setPitch(pitch.coerceIn(0.5f, 2f))
     }
 
-    suspend fun renderSpeech(text: String, rate: Float, file: java.io.File) {
+    suspend fun renderSpeech(text: String, rate: Float, pitch: Float, file: java.io.File) {
         val engine = tts ?: error("Bộ đọc chưa sẵn sàng")
         check(ready && ttsPreferences.load().enginePackage == configuredEnginePreference)
-        configureVoice(engine, "vi-VN", rate, 1f)
+        configureVoice(engine, "vi-VN", rate, pitch)
         val id = UUID.randomUUID().toString()
         val done = kotlinx.coroutines.CompletableDeferred<Boolean>()
         pendingFiles[id] = done

@@ -1,6 +1,10 @@
 package com.oai.geminilivetranslate.ui
 
 import android.content.Intent
+import android.app.Activity
+import com.oai.geminilivetranslate.audio.MediaFormatPlan
+import com.oai.geminilivetranslate.audio.TtsPreferences
+import kotlinx.coroutines.CompletableDeferred
 import android.media.MediaPlayer
 import android.widget.Toast
 import java.io.File
@@ -38,6 +42,8 @@ class SubtitlePlaybackActivity : AppCompatActivity() {
     private var mediaUri: Uri? = null
     private var mediaName: String? = null
     private var audioOnly = false
+    private val readerPreferences by lazy { TtsPreferences(this) }
+    private val exportLabel get() = if (audioOnly) "Xuất âm thanh lồng tiếng" else "Xuất video lồng tiếng"
     private var subtitleName: String? = null
     private var subtitleRaw: String = ""
     private var cues: List<SubtitleStore.Cue> = emptyList()
@@ -70,17 +76,40 @@ class SubtitlePlaybackActivity : AppCompatActivity() {
         updateReadyStatus()
     }
 
-    private val videoDestination = registerForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { target ->
-        if (target != null) exportVideo(target)
+    private var saveRequest: CompletableDeferred<Uri?>? = null
+    private val destination = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        saveRequest?.complete(if (result.resultCode == Activity.RESULT_OK) result.data?.data else null)
     }
 
-    private fun exportVideo(target: Uri) {
+    private suspend fun chooseDestination(format: MediaFormatPlan, name: String): Uri? {
+        val pending = CompletableDeferred<Uri?>()
+        saveRequest = pending
+        try {
+            destination.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = format.mime
+                putExtra(Intent.EXTRA_TITLE, name)
+            })
+            return pending.await()
+        } finally {
+            saveRequest = null
+        }
+    }
+
+    private fun exportMedia() {
         val source = mediaUri ?: return
-        if (exporting || cues.isEmpty() || !ttsReady || source == target) return
+        if (exporting || cues.isEmpty() || !ttsReady) return
+        val name = mediaName.orEmpty()
+        val format = MediaFormatPlan.fromName(name)
+        if (format == null) {
+            Toast.makeText(this, "Chưa hỗ trợ xuất định dạng này", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val outputName = name.substringBeforeLast('.') + "_VI." + name.substringAfterLast('.')
         val settings = preferences.load()
         val options = DubOptions(
-            playbackSpeed, originalGain(false), originalGain(true),
-            settings.translatedVolume / 100f, queueSubtitleTts, binding.burnCaptions.isChecked,
+            format, readerPreferences.load(), playbackSpeed, originalGain(false), originalGain(true),
+            settings.translatedVolume / 100f, queueSubtitleTts, format.video && binding.burnCaptions.isChecked,
         )
         stopPlayback(resetPosition = true)
         setExporting(true)
@@ -88,22 +117,24 @@ class SubtitlePlaybackActivity : AppCompatActivity() {
             val work = File(cacheDir, "dub-${java.util.UUID.randomUUID()}")
             try {
                 check(work.mkdirs()) { "Không tạo được thư mục tạm" }
-                val output = File(work, "video.mp4")
+                val output = File(work, "output.${format.name.lowercase()}")
                 DubExport(options).render(this@SubtitlePlaybackActivity, source, cues, ttsEngine, work, output) {
                     binding.exportVideoButton.text = "Đang xuất $it%"
                 }
+                check(output.length() > 0) { "Tệp xuất rỗng" }
+                val target = chooseDestination(format, outputName) ?: return@launch
+                check(source != target) { "Hãy chọn tệp mới" }
                 withContext(Dispatchers.IO) {
-                    check(output.length() > 0)
-                    val stream = contentResolver.openOutputStream(target, "wt") ?: error("Không lưu được video")
+                    val stream = contentResolver.openOutputStream(target, "wt") ?: error("Không lưu được tệp")
                     stream.use { out -> output.inputStream().use { it.copyTo(out) } }
                 }
-                status("Đã lưu video")
-                Toast.makeText(this@SubtitlePlaybackActivity, "Đã lưu video", Toast.LENGTH_SHORT).show()
+                status("Đã lưu tệp")
+                Toast.makeText(this@SubtitlePlaybackActivity, "Đã lưu tệp", Toast.LENGTH_SHORT).show()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                logger.log(0, TAG, "Xuất video thất bại", error)
-                val message = error.cause?.message ?: error.message ?: "Lỗi xuất video"
+                logger.log(0, TAG, "Xuất tệp thất bại", error)
+                val message = error.cause?.message ?: error.message ?: "Lỗi xuất tệp"
                 status(message)
                 Toast.makeText(this@SubtitlePlaybackActivity, message, Toast.LENGTH_LONG).show()
             } finally {
@@ -120,7 +151,7 @@ class SubtitlePlaybackActivity : AppCompatActivity() {
             it.isEnabled = !busy
         }
         exportVideoButton.keepScreenOn = busy
-        exportVideoButton.text = if (busy) "Đang xuất 0%" else "Xuất video lồng tiếng"
+        exportVideoButton.text = if (busy) "Đang xuất 0%" else exportLabel
         updateButtons()
     }
 
@@ -193,10 +224,7 @@ class SubtitlePlaybackActivity : AppCompatActivity() {
         burnCaptions.setOnCheckedChangeListener { _, checked ->
             captionView.visibility = if (checked) View.VISIBLE else View.GONE
         }
-        exportVideoButton.setOnClickListener {
-            val name = mediaName?.substringBeforeLast('.')?.takeIf { it.isNotBlank() } ?: "Video"
-            videoDestination.launch("${name}_VI.mp4")
-        }
+        exportVideoButton.setOnClickListener { exportMedia() }
         selectMediaButton.setOnClickListener {
             mediaPicker.launch(arrayOf("video/*", "audio/*"))
         }
@@ -287,7 +315,11 @@ class SubtitlePlaybackActivity : AppCompatActivity() {
     private fun selectMedia(uri: Uri, name: String, fromSeed: Boolean) {
         stopPlayback(resetPosition = true)
         mediaUri = uri
-        audioOnly = runCatching { contentResolver.getType(uri)?.startsWith("audio/") == true }.getOrDefault(false)
+        audioOnly = MediaFormatPlan.fromName(name)?.let { !it.video }
+            ?: runCatching { contentResolver.getType(uri)?.startsWith("audio/") == true }.getOrDefault(false)
+        binding.exportVideoButton.text = exportLabel
+        binding.burnCaptions.visibility = if (audioOnly) View.GONE else View.VISIBLE
+        binding.captionView.visibility = if (!audioOnly && binding.burnCaptions.isChecked) View.VISIBLE else View.GONE
         mediaName = name
         binding.selectMediaButton.text = name
         binding.selectMediaButton.contentDescription = "Tệp media: $name"
@@ -574,19 +606,20 @@ class SubtitlePlaybackActivity : AppCompatActivity() {
 
         val lateMs = (positionMs - cue.startMs).coerceAtLeast(0L)
         val settings = preferences.load()
+        val reader = readerPreferences.load()
         val spoken = if (ttsReady) {
             ttsEngine.speak(
                 text = cue.text,
                 languageTag = "vi-VN",
-                rate = playbackSpeed,
-                pitch = 1f,
+                rate = reader.rate,
+                pitch = reader.pitch,
                 volume = settings.translatedVolume.coerceIn(0, 100) / 100f,
                 queue = queueSubtitleTts,
             )
         } else {
             false
         }
-        val estimatedTtsMs = duckTimeMs(cue.text, playbackSpeed)
+        val estimatedTtsMs = duckTimeMs(cue.text, reader.rate)
         if (spoken) applyDucking(estimatedTtsMs, cue.index)
         logger.log(
             if (spoken || !ttsReady) 2 else 1,
@@ -670,7 +703,7 @@ class SubtitlePlaybackActivity : AppCompatActivity() {
         }
         val ready = mediaUri != null
         playPauseButton.isEnabled = ready && !exporting
-        exportVideoButton.isEnabled = ready && cues.isNotEmpty() && ttsReady && !exporting && !audioOnly
+        exportVideoButton.isEnabled = ready && cues.isNotEmpty() && ttsReady && !exporting
         rewindButton.isEnabled = playing
         forwardButton.isEnabled = playing
         progressSeekBar.isEnabled = playing

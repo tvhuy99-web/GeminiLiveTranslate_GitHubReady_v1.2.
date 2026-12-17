@@ -21,7 +21,7 @@ import com.oai.geminilivetranslate.audio.InternalAudioSource
 import com.oai.geminilivetranslate.audio.MicAudioSource
 import com.oai.geminilivetranslate.audio.RobustTtsEngine
 import com.oai.geminilivetranslate.audio.StreamingPcmPlayer
-import com.oai.geminilivetranslate.audio.VideoAudioExtractor
+import com.oai.geminilivetranslate.audio.MediaConversion
 import com.oai.geminilivetranslate.core.AiApiSettingsStore
 import com.oai.geminilivetranslate.core.AiConnectionModeStore
 import com.oai.geminilivetranslate.core.AiStudioLiveBackendPolicy
@@ -1851,11 +1851,11 @@ class TranslationService : LifecycleService() {
                 val sourceBytes = sourceSizeBytes(uri)
                 logger.log(2, "TranscribeFile", "Bắt đầu xử lý name=$name mime=$mimeType video=$video sourceBytes=$sourceBytes")
 
-                var durationMs = mediaDurationMs(uri)
-                if (durationMs <= 0L) error("Không đọc được thời lượng tệp")
+                var durationMs = runCatching { mediaDurationMs(uri) }.getOrDefault(0L)
                 if (durationMs > MAX_TRANSCRIBE_FILE_DURATION_MS) error("Tệp dài quá 30 phút. Hãy cắt tệp ngắn hơn rồi thử lại")
 
                 val aiStudioMode = AiStudioLiveBackendPolicy.preferAiStudio(this@TranslationService)
+                if (aiStudioMode && durationMs <= 0L) error("Không đọc được thời lượng tệp")
                 val result: GeminiFileTranscribeClient.Result = if (aiStudioMode) {
                     logger.log(2, "BackendRoute", "FILE_TRANSCRIBE backend=aistudio-file model=${AppPreferences.TRANSCRIBE_FILE_MODEL} live=false")
                     val c = AiStudioFileTranscribeClient(
@@ -1878,23 +1878,21 @@ class TranslationService : LifecycleService() {
                         c.close()
                         if (aiStudioFileTranscribeClient === c) aiStudioFileTranscribeClient = null
                     }
-                } else if (video) {
-                    val extractStartedAt = SystemClock.elapsedRealtime()
-                    logger.log(2, "TranscribeFile", "Bắt đầu tách audio track từ video")
-                    updateState { it.copy(status = "Đang tách âm thanh...", progressPercent = 0) }
-                    val extracted = VideoAudioExtractor.extract(
-                        context = this@TranslationService,
-                        uri = uri,
-                        output = File(workDir, "audio.m4a"),
-                        maxDurationMs = MAX_TRANSCRIBE_FILE_DURATION_MS,
-                    ) { percent -> updateState { it.copy(status = "Đang tách âm thanh...", progressPercent = (percent / 10).coerceIn(0, 10)) } }
-                    durationMs = extracted.durationMs
-                    logger.log(2, "TranscribeFile", "Tách audio xong elapsedMs=${SystemClock.elapsedRealtime()-extractStartedAt} durationMs=$durationMs samples=${extracted.sampleCount} outputBytes=${extracted.outputBytes} trackMime=${extracted.trackMimeType} outputMime=${extracted.mimeType} strategy=${extracted.strategy}")
+                } else if (video || durationMs <= 0L || sourceBytes <= 0L ||
+                    mimeType !in setOf("audio/wav", "audio/mpeg", "audio/flac")) {
+                    updateState { it.copy(status = "Đang chuẩn bị âm thanh...", progressPercent = 0) }
+                    val wav = MediaConversion.forTranscription(
+                        this@TranslationService, uri, workDir, MAX_TRANSCRIBE_FILE_DURATION_MS,
+                    )
+                    val audioMs = mediaDurationMs(Uri.fromFile(wav))
+                    check(audioMs > 0L) { "Không đọc được thời lượng âm thanh" }
+                    check(audioMs <= MAX_TRANSCRIBE_FILE_DURATION_MS) { "Tệp dài quá 30 phút" }
+                    if (durationMs <= 0L) durationMs = audioMs
                     runWithGeminiKeyFailover("chép lời tệp") { candidateKey, keyIndex, keyCount ->
                         val c = GeminiFileTranscribeClient(candidateKey, logger)
                         try {
                             if (keyIndex > 0) updateState { it.copy(status = "Đang thử API Key ${keyIndex + 1}/$keyCount để chép lời...") }
-                            c.transcribe(extracted.file, extracted.mimeType, speakerDiarization) { status, percent ->
+                            c.transcribe(wav, "audio/wav", speakerDiarization) { status, percent ->
                                 updateState { it.copy(status = status, progressPercent = (10 + percent * 90 / 100).coerceIn(10, 98)) }
                             }
                         } finally { c.close() }

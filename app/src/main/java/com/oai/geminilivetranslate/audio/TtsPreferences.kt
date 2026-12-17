@@ -7,6 +7,8 @@ data class TtsSelection(
     val enginePackage: String = "",
     val languageTag: String = TtsPreferences.DEFAULT_TTS_LANGUAGE,
     val voiceName: String = "",
+    val rate: Float = 1f,
+    val pitch: Float = 1f,
 )
 
 class TtsPreferences(context: Context) {
@@ -16,6 +18,8 @@ class TtsPreferences(context: Context) {
         TtsSelection(
             enginePackage = prefs.getString(KEY_ENGINE, "").orEmpty(),
             languageTag = prefs.getString(KEY_LANGUAGE, DEFAULT_TTS_LANGUAGE).orEmpty(),
+            rate = prefs.getFloat(KEY_RATE, 1f),
+            pitch = prefs.getFloat(KEY_PITCH, 1f),
             voiceName = prefs.getString(KEY_VOICE, "").orEmpty(),
         ),
     )
@@ -25,6 +29,8 @@ class TtsPreferences(context: Context) {
         prefs.edit()
             .putString(KEY_ENGINE, safe.enginePackage)
             .putString(KEY_LANGUAGE, safe.languageTag)
+            .putFloat(KEY_RATE, safe.rate)
+            .putFloat(KEY_PITCH, safe.pitch)
             .putString(KEY_VOICE, safe.voiceName)
             .apply()
     }
@@ -38,6 +44,8 @@ class TtsPreferences(context: Context) {
         private const val PREFS_NAME = "gemini_translate_tts_prefs"
         private const val KEY_ENGINE = "enginePackage"
         private const val KEY_LANGUAGE = "languageTag"
+        private const val KEY_RATE = "speechRate"
+        private const val KEY_PITCH = "speechPitch"
         private const val KEY_VOICE = "voiceName"
 
         fun sanitize(input: TtsSelection): TtsSelection {
@@ -46,6 +54,8 @@ class TtsPreferences(context: Context) {
                 enginePackage = input.enginePackage.trim(),
                 languageTag = tag,
                 voiceName = input.voiceName.trim(),
+                rate = input.rate.takeIf { it.isFinite() }?.coerceIn(0.5f, 3f) ?: 1f,
+                pitch = input.pitch.takeIf { it.isFinite() }?.coerceIn(0.5f, 2f) ?: 1f,
             )
         }
 

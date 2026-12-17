@@ -28,6 +28,8 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import com.oai.geminilivetranslate.audio.DubMixer
+import com.oai.geminilivetranslate.audio.MediaFormatPlan
+import com.oai.geminilivetranslate.audio.TtsSelection
 import com.oai.geminilivetranslate.audio.RobustTtsEngine
 import com.oai.geminilivetranslate.core.SubtitleStore
 import kotlinx.coroutines.CompletableDeferred
@@ -41,6 +43,8 @@ internal fun duckTimeMs(text: String, speed: Float) =
     ((text.length * 65L) / speed).toLong().coerceIn(500L, 8_000L) + 300L
 
 internal data class DubOptions(
+    val format: MediaFormatPlan,
+    val reader: TtsSelection,
     val speed: Float,
     val original: Float,
     val ducked: Float,
@@ -60,14 +64,10 @@ internal class DubExport(private val options: DubOptions) {
         val duration = withContext(Dispatchers.IO) {
             val meta = MediaMetadataRetriever()
             try {
-                meta.setDataSource(context, uri)
-                check(meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes") {
-                    "Hãy chọn video"
-                }
-                check(meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes") {
-                    "Video cần có âm thanh gốc"
-                }
-                meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: Long.MAX_VALUE
+                runCatching {
+                    meta.setDataSource(context, uri)
+                    meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                }.getOrNull()?.takeIf { it > 0L } ?: Long.MAX_VALUE
             } finally {
                 meta.release()
             }
@@ -76,14 +76,20 @@ internal class DubExport(private val options: DubOptions) {
         check(active.isNotEmpty()) { "Phụ đề nằm ngoài video" }
         active.forEachIndexed { index, cue ->
             val wav = File(work, "$index.wav")
-            engine.renderSpeech(cue.text, options.speed, wav)
+            engine.renderSpeech(cue.text, options.reader.rate, options.reader.pitch, wav)
             clips.add(DubMixer.Clip(
                 (cue.startMs * 1000.0 / options.speed).toLong(),
-                duckTimeMs(cue.text, options.speed) * 1000L, wav,
+                duckTimeMs(cue.text, options.reader.rate) * 1000L, wav,
             ))
             progress(50 * (index + 1) / active.size)
         }
 
+        val original = OriginalFormatExport(options.format)
+        if (!options.format.video || (!options.captions && options.speed == 1f)) {
+            original.mix(context, uri, output, work, options, clips, progress)
+            return
+        }
+        val rendered = if (options.format == MediaFormatPlan.MP4) output else File(work, "rendered.mp4")
         val audio = mutableListOf<AudioProcessor>()
         val video = mutableListOf<Effect>()
         if (options.captions) {
@@ -121,7 +127,7 @@ internal class DubExport(private val options: DubOptions) {
                 }
             }).build()
         try {
-            transformer.start(item, output.absolutePath)
+            transformer.start(item, rendered.absolutePath)
             val state = ProgressHolder()
             while (!done.isCompleted) {
                 delay(300)
@@ -130,6 +136,7 @@ internal class DubExport(private val options: DubOptions) {
                 }
             }
             done.await()
+            if (rendered != output) original.repackage(rendered, output)
         } finally {
             if (!done.isCompleted) transformer.cancel()
         }

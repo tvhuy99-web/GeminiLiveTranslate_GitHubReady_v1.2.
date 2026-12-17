@@ -402,9 +402,12 @@ internal class AiStudioWebRealtimeClient(
                     logger.log(3, "AiStudioOutput", "SIGNAL kind=$kind valueChars=${value.length}")
                     when (kind) {
                         "setupComplete" -> {
+                            val firstSetup = !serverSetupSeen
                             serverSetupSeen = true
-                            markBootstrapProgress("server-setup-complete")
-                            logger.log(2, "AiStudioLive", "SERVER_SETUP_COMPLETE waitingCarrier=true")
+                            if (firstSetup) {
+                                markBootstrapProgress("server-setup-complete")
+                                logger.log(2, "AiStudioLive", "SERVER_SETUP_COMPLETE waitingCarrier=true")
+                            }
                             maybeDeliverSetup()
                         }
                         "generationComplete" -> logger.log(3, "AiStudioLive", "generationComplete")

@@ -173,6 +173,7 @@ internal class AiStudioWebRealtimeClient(
 
             // 6. Connect pure Kotlin/OkHttp WebChannel (Handshake + Backchannel + Forward POST)
             val wc = AiStudioWebChannelTransport(
+                webHost = host,
                 logger = logger,
                 maxQueuedWireBytes = maxQueuedWireBytes,
                 listener = object : AiStudioWebChannelTransport.Listener {

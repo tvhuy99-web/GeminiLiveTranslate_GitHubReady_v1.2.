@@ -2,31 +2,29 @@ package com.oai.geminilivetranslate.network
 
 import android.os.SystemClock
 import com.oai.geminilivetranslate.core.SessionLogger
-import okhttp3.Call
-import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.IOException
-import java.io.InputStreamReader
+import java.net.URLEncoder
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingDeque
 import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 /**
- * Pure Kotlin/OkHttp WebChannel transport for Google AI Studio `/v1/bidiGenerateContent`.
+ * Direct WebChannel transport for Google AI Studio `/v1/bidiGenerateContent`.
  *
- * Implements the exact 3-stream WebChannel lifecycle:
- *  1. Handshake (`VER=8`, `CVER=22`, `count=0`) -> extracts `gsessionid` + `SID`.
- *  2. Long-poll Backchannel (`RID=rpc`, UTF-16 length-prefixed framing) -> commits `AID` and
- *     dispatches decoded `ServerEvent`s, auto-reconnecting on transient EOF/IO errors.
- *  3. Single-flight Forward POST worker (batches up to 25 queued messages, commits `RID+1` and
- *     `ofs+N` strictly on HTTP 200 with valid 3-integer ACK array).
+ * Executes Handshake, Forward POST, streaming Backchannel, and Terminate via Chromium's native
+ * `fetch(..., { credentials: 'include' })` inside `AiStudioWaaWebViewHost` on
+ * `https://aistudio.google.com` so TLS/HTTP2 fingerprint, browser headers (`Sec-Fetch-*`,
+ * `Sec-Ch-Ua*`), cookies, and BotGuard WAA VM all share the exact same Chromium origin.
  */
 internal class AiStudioWebChannelTransport(
+    private val webHost: AiStudioWaaWebViewHost,
     private val logger: SessionLogger,
     private val maxQueuedWireBytes: Long,
     private val listener: Listener,
@@ -55,20 +53,6 @@ internal class AiStudioWebChannelTransport(
         val enqueuedAtMs: Long = SystemClock.elapsedRealtime(),
     )
 
-    private val forwardClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
-
-    private val backchannelClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.SECONDS) // streaming long-poll
-        .retryOnConnectionFailure(false)
-        .build()
-
     private val closed = AtomicBoolean(false)
     private val terminalEmitted = AtomicBoolean(false)
     private val sendQueue = LinkedBlockingDeque<QueuedMessage>()
@@ -79,6 +63,7 @@ internal class AiStudioWebChannelTransport(
     private val forwardMessagesSent = AtomicLong(0L)
     private val backchannelChunksReceived = AtomicLong(0L)
     private val backchannelReconnects = AtomicLong(0L)
+    private val activeBackchannelStreamId = AtomicInteger(0)
 
     @Volatile private var auth: AiStudioSessionAuthProvider.AuthSnapshot? = null
     @Volatile private var sid: String = ""
@@ -87,8 +72,6 @@ internal class AiStudioWebChannelTransport(
     @Volatile private var ofs: Long = 0L
     @Volatile private var currentAid: Long = 0L
     @Volatile private var firstBackchannelEstablished = false
-    @Volatile private var activeBackchannelCall: Call? = null
-    @Volatile private var activeForwardCall: Call? = null
 
     fun connect(authSnapshot: AiStudioSessionAuthProvider.AuthSnapshot) {
         if (closed.get()) return
@@ -118,7 +101,6 @@ internal class AiStudioWebChannelTransport(
         val bytes = wireJson.length.toLong()
 
         if (dropOlderSameKindIfImage && kind == FrameKind.IMAGE) {
-            // Keep screen description ultra-fresh by replacing any still-queued older JPEG frame
             val iter = sendQueue.iterator()
             while (iter.hasNext()) {
                 val existing = iter.next()
@@ -167,17 +149,17 @@ internal class AiStudioWebChannelTransport(
                 "msgs=${forwardMessagesSent.get()} bcChunks=${backchannelChunksReceived.get()} " +
                 "bcReconnects=${backchannelReconnects.get()}",
         )
-        runCatching { activeBackchannelCall?.cancel() }
-        runCatching { activeForwardCall?.cancel() }
+        val streamId = activeBackchannelStreamId.getAndSet(0)
+        if (streamId > 0) {
+            runCatching { webHost.wcCloseBackchannel(streamId) }
+        }
         sendQueue.clear()
         queuedWireBytes.set(0L)
 
         if (graceful && sid.isNotEmpty()) {
             val snapshot = auth
             if (snapshot != null) {
-                thread(name = "AiStudioWC-Terminate", isDaemon = true) {
-                    sendTerminate(snapshot)
-                }
+                runCatching { sendTerminate(snapshot) }
             }
         }
         emitClosedOnce(reason)
@@ -193,68 +175,62 @@ internal class AiStudioWebChannelTransport(
             .addQueryParameter("zx", randomZx())
             .addQueryParameter("t", "1")
             .build()
+            .toString()
 
-        val form = FormBody.Builder()
-            .add("count", "0")
-            .build()
-
-        val request = applyCommonHeaders(
-            Request.Builder()
-                .url(url)
-                .post(form)
-                .header("X-WebChannel-Content-Type", "application/json+protobuf"),
-            authSnapshot,
-        ).build()
+        val headers = buildBrowserHeaders(
+            authSnapshot = authSnapshot,
+            contentType = "application/x-www-form-urlencoded",
+            webChannelContentType = "application/json+protobuf",
+        )
         logger.log(
             2,
             TAG,
-            "HANDSHAKE_TX rid=$rid tier=${authSnapshot.g1Tier ?: "none"} authUser=${authSnapshot.authUser} " +
+            "HANDSHAKE_TX via=chromium_fetch rid=$rid tier=${authSnapshot.g1Tier ?: "none"} authUser=${authSnapshot.authUser} " +
                 "visitId=${authSnapshot.visitId.take(8)}... wcContentType=application/json+protobuf",
         )
 
-        forwardClient.newCall(request).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            val elapsed = SystemClock.elapsedRealtime() - startedAt
-            val respGsession = resp.header("X-HTTP-Session-Id")
-                ?: resp.header("gsessionid")
-                ?: ""
-            if (!resp.isSuccessful) {
-                logger.log(
-                    0,
-                    TAG,
-                    "HANDSHAKE_HTTP_FAIL status=${resp.code} ms=$elapsed gsessionPresent=${respGsession.isNotEmpty()} " +
-                        "body=${body.take(400)}",
-                )
-                throw IOException("WEBCHANNEL_HANDSHAKE_HTTP_${resp.code}: ${body.take(240)}")
-            }
-            val parsedSid = AiStudioBidiJspbCodec.parseHandshakeSid(body)
-            if (parsedSid.isNullOrBlank()) {
-                logger.log(
-                    0,
-                    TAG,
-                    "HANDSHAKE_SID_MISSING status=${resp.code} ms=$elapsed gsessionPresent=${respGsession.isNotEmpty()} " +
-                        "body=${body.take(400)}",
-                )
-                throw IOException("WEBCHANNEL_HANDSHAKE_NO_SID: ${body.take(200)}")
-            }
-            sid = parsedSid
-            gsessionId = respGsession
-            rid += 1L
-            if (gsessionId.isBlank()) {
-                logger.log(
-                    1,
-                    TAG,
-                    "HANDSHAKE_GSESSION_MISSING respHeaders=[${resp.headers.names().joinToString(",")}]",
-                )
-            }
+        val resp = webHost.wcFetchText(
+            method = "POST",
+            url = url,
+            headers = headers,
+            body = "count=0",
+            timeoutMs = 25_000L,
+        )
+        val elapsed = SystemClock.elapsedRealtime() - startedAt
+        val body = resp.body
+        val respGsession = resp.gsessionId
+        if (resp.status !in 200..299) {
             logger.log(
-                2,
+                0,
                 TAG,
-                "HANDSHAKE_OK status=${resp.code} ms=$elapsed sid=${sid.take(10)}... " +
-                    "gsession=${if (gsessionId.isNotEmpty()) "${gsessionId.take(10)}..." else "<none>"} " +
-                    "nextRid=$rid bodyLen=${body.length}",
+                "HANDSHAKE_HTTP_FAIL status=${resp.status} ms=$elapsed gsessionPresent=${respGsession.isNotEmpty()} " +
+                    "body=${body.take(400)}",
             )
+            throw IOException("WEBCHANNEL_HANDSHAKE_HTTP_${resp.status}: ${body.take(240)}")
         }
+        val parsedSid = AiStudioBidiJspbCodec.parseHandshakeSid(body)
+        if (parsedSid.isNullOrBlank()) {
+            logger.log(
+                0,
+                TAG,
+                "HANDSHAKE_SID_MISSING status=${resp.status} ms=$elapsed gsessionPresent=${respGsession.isNotEmpty()} " +
+                    "body=${body.take(400)}",
+            )
+            throw IOException("WEBCHANNEL_HANDSHAKE_NO_SID: ${body.take(200)}")
+        }
+        sid = parsedSid
+        gsessionId = respGsession
+        rid += 1L
+        if (gsessionId.isBlank()) {
+            logger.log(1, TAG, "HANDSHAKE_GSESSION_MISSING via=chromium_fetch")
+        }
+        logger.log(
+            2,
+            TAG,
+            "HANDSHAKE_OK via=chromium_fetch status=${resp.status} ms=$elapsed sid=${sid.take(10)}... " +
+                "gsession=${if (gsessionId.isNotEmpty()) "${gsessionId.take(10)}..." else "<none>"} " +
+                "nextRid=$rid bodyLen=${body.length}",
+        )
     }
 
     private fun runForwardLoop() {
@@ -304,63 +280,67 @@ internal class AiStudioWebChannelTransport(
             .addQueryParameter("zx", randomZx())
             .addQueryParameter("t", "1")
             .build()
+            .toString()
 
-        val formBuilder = FormBody.Builder()
-            .add("count", batch.size.toString())
-            .add("ofs", localOfs.toString())
-
+        val form = StringBuilder(batch.sumOf { it.wireJson.length } + 64)
+        form.append("count=").append(batch.size)
+        form.append("&ofs=").append(localOfs)
         batch.forEachIndexed { idx, msg ->
-            formBuilder.add("req${idx}___data__", msg.wireJson)
+            form.append("&req").append(idx).append("___data__=")
+            form.append(URLEncoder.encode(msg.wireJson, "UTF-8"))
         }
 
-        val request = applyCommonHeaders(Request.Builder().url(url).post(formBuilder.build()), snapshot).build()
-        val call = forwardClient.newCall(request)
-        activeForwardCall = call
-
+        val headers = buildBrowserHeaders(
+            authSnapshot = snapshot,
+            contentType = "application/x-www-form-urlencoded",
+        )
         val kindsSummary = batch.groupBy { it.kind.name }.entries.joinToString(",") { "${it.key}x${it.value.size}" }
         val totalWireChars = batch.sumOf { it.wireJson.length }
 
-        call.execute().use { resp ->
-            activeForwardCall = null
-            val body = resp.body?.string().orEmpty()
-            val elapsed = SystemClock.elapsedRealtime() - startedAt
-            if (!resp.isSuccessful) {
-                logger.log(
-                    0,
-                    TAG,
-                    "FORWARD_HTTP_FAIL status=${resp.code} ms=$elapsed rid=$localRid ofs=$localOfs aid=$localAid " +
-                        "kinds=$kindsSummary chars=$totalWireChars body=${body.take(400)}",
-                )
-                throw IOException("WEBCHANNEL_FORWARD_HTTP_${resp.code}: ${body.take(240)}")
-            }
-            if (!AiStudioBidiJspbCodec.isValidForwardAck(body)) {
-                logger.log(
-                    0,
-                    TAG,
-                    "FORWARD_INVALID_ACK status=${resp.code} ms=$elapsed rid=$localRid ofs=$localOfs " +
-                        "kinds=$kindsSummary body=${body.take(300)}",
-                )
-                throw IOException("WEBCHANNEL_FORWARD_INVALID_ACK: ${body.take(200)}")
-            }
+        val resp = webHost.wcFetchText(
+            method = "POST",
+            url = url,
+            headers = headers,
+            body = form.toString(),
+            timeoutMs = 30_000L,
+        )
+        val body = resp.body
+        val elapsed = SystemClock.elapsedRealtime() - startedAt
+        if (resp.status !in 200..299) {
+            logger.log(
+                0,
+                TAG,
+                "FORWARD_HTTP_FAIL status=${resp.status} ms=$elapsed rid=$localRid ofs=$localOfs aid=$localAid " +
+                    "kinds=$kindsSummary chars=$totalWireChars body=${body.take(400)}",
+            )
+            throw IOException("WEBCHANNEL_FORWARD_HTTP_${resp.status}: ${body.take(240)}")
+        }
+        if (!AiStudioBidiJspbCodec.isValidForwardAck(body)) {
+            logger.log(
+                0,
+                TAG,
+                "FORWARD_INVALID_ACK status=${resp.status} ms=$elapsed rid=$localRid ofs=$localOfs " +
+                    "kinds=$kindsSummary body=${body.take(300)}",
+            )
+            throw IOException("WEBCHANNEL_FORWARD_INVALID_ACK: ${body.take(200)}")
+        }
 
-            // Commit RID + 1 and ofs + N only after valid HTTP 200 + 3-int ACK
-            rid = localRid + 1L
-            ofs = localOfs + batch.size.toLong()
-            val postCount = forwardPostsSent.incrementAndGet()
-            val msgCount = forwardMessagesSent.addAndGet(batch.size.toLong())
+        rid = localRid + 1L
+        ofs = localOfs + batch.size.toLong()
+        val postCount = forwardPostsSent.incrementAndGet()
+        val msgCount = forwardMessagesSent.addAndGet(batch.size.toLong())
 
-            val hasSetupOrControl = batch.any {
-                it.kind == FrameKind.SETUP || it.kind == FrameKind.MEDIA_END ||
-                    it.kind == FrameKind.TEXT || it.kind == FrameKind.CLIENT_CONTENT
-            }
-            if (hasSetupOrControl || postCount <= 5L || postCount % 20L == 0L) {
-                logger.log(
-                    2,
-                    TAG,
-                    "FORWARD_ACK_OK post=#$postCount msgs=$msgCount ms=$elapsed rid=$localRid->$rid " +
-                        "ofs=$localOfs->$ofs aid=$localAid kinds=$kindsSummary chars=$totalWireChars ack=${body.trim().take(48)}",
-                )
-            }
+        val hasSetupOrControl = batch.any {
+            it.kind == FrameKind.SETUP || it.kind == FrameKind.MEDIA_END ||
+                it.kind == FrameKind.TEXT || it.kind == FrameKind.CLIENT_CONTENT
+        }
+        if (hasSetupOrControl || postCount <= 5L || postCount % 20L == 0L) {
+            logger.log(
+                2,
+                TAG,
+                "FORWARD_ACK_OK via=chromium_fetch post=#$postCount msgs=$msgCount ms=$elapsed rid=$localRid->$rid " +
+                    "ofs=$localOfs->$ofs aid=$localAid kinds=$kindsSummary chars=$totalWireChars ack=${body.trim().take(48)}",
+            )
         }
     }
 
@@ -383,72 +363,93 @@ internal class AiStudioWebChannelTransport(
                 .addQueryParameter("zx", randomZx())
                 .addQueryParameter("t", "1")
                 .build()
+                .toString()
 
-            val request = applyCommonHeaders(Request.Builder().url(url).get(), snapshot).build()
-            val call = backchannelClient.newCall(request)
-            activeBackchannelCall = call
-
+            val headers = buildBrowserHeaders(authSnapshot = snapshot)
             logger.log(
                 2,
                 TAG,
-                "BACKCHANNEL_OPEN aid=$currentAid reconnects=${backchannelReconnects.get()} sid=${sid.take(10)}...",
+                "BACKCHANNEL_OPEN via=chromium_fetch aid=$currentAid reconnects=${backchannelReconnects.get()} sid=${sid.take(10)}...",
             )
 
+            val doneLatch = CountDownLatch(1)
+            val streamErr = AtomicReference<Throwable?>(null)
+            val pendingBuf = StringBuilder(16_384)
+            val pendingLock = Any()
+
             try {
-                call.execute().use { resp ->
-                    val elapsed = SystemClock.elapsedRealtime() - startedAt
-                    if (!resp.isSuccessful) {
-                        val errBody = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
-                        logger.log(
-                            0,
-                            TAG,
-                            "BACKCHANNEL_HTTP_FAIL status=${resp.code} ms=$elapsed aid=$currentAid body=${errBody.take(400)}",
-                        )
-                        throw IOException("WEBCHANNEL_BACKCHANNEL_HTTP_${resp.code}: ${errBody.take(220)}")
-                    }
+                val streamId = webHost.wcOpenBackchannel(
+                    url = url,
+                    headers = headers,
+                    streamListener = object : AiStudioWaaWebViewHost.BackchannelStreamListener {
+                        override fun onConnected(status: Int, contentType: String) {
+                            val elapsed = SystemClock.elapsedRealtime() - startedAt
+                            firstBackchannelEstablished = true
+                            consecutiveErrors = 0
+                            logger.log(
+                                2,
+                                TAG,
+                                "BACKCHANNEL_CONNECTED via=chromium_fetch status=$status ms=$elapsed aid=$currentAid " +
+                                    "contentType=${contentType.ifBlank { "none" }}",
+                            )
+                        }
 
-                    firstBackchannelEstablished = true
-                    consecutiveErrors = 0
-                    logger.log(
-                        2,
-                        TAG,
-                        "BACKCHANNEL_CONNECTED status=${resp.code} ms=$elapsed aid=$currentAid " +
-                            "contentType=${resp.header("Content-Type") ?: "none"}",
-                    )
+                        override fun onHttpFail(status: Int, body: String) {
+                            val elapsed = SystemClock.elapsedRealtime() - startedAt
+                            logger.log(
+                                0,
+                                TAG,
+                                "BACKCHANNEL_HTTP_FAIL status=$status ms=$elapsed aid=$currentAid body=${body.take(400)}",
+                            )
+                            streamErr.compareAndSet(null, IOException("WEBCHANNEL_BACKCHANNEL_HTTP_${status}: ${body.take(220)}"))
+                            doneLatch.countDown()
+                        }
 
-                    val body = resp.body ?: throw IOException("WEBCHANNEL_BACKCHANNEL_EMPTY_BODY")
-                    val reader = InputStreamReader(body.byteStream(), Charsets.UTF_8)
-                    val charBuf = CharArray(8192)
-                    val pendingBuf = StringBuilder(16_384)
+                        override fun onChunk(text: String) {
+                            if (closed.get() || text.isEmpty()) return
+                            val frames: List<String> = synchronized(pendingLock) {
+                                pendingBuf.append(text)
+                                val parsed = AiStudioBidiJspbCodec.parseLengthPrefixedFrames(pendingBuf.toString())
+                                pendingBuf.setLength(0)
+                                if (parsed.remaining.isNotEmpty()) {
+                                    pendingBuf.append(parsed.remaining)
+                                }
+                                parsed.frames
+                            }
+                            for (frameJson in frames) {
+                                if (closed.get()) break
+                                val chunkNum = backchannelChunksReceived.incrementAndGet()
+                                processBackchannelFrame(chunkNum, frameJson)
+                            }
+                        }
 
-                    while (!closed.get()) {
-                        val read = reader.read(charBuf)
-                        if (read < 0) {
+                        override fun onEof() {
                             logger.log(2, TAG, "BACKCHANNEL_EOF aid=$currentAid chunks=${backchannelChunksReceived.get()}")
-                            break
+                            doneLatch.countDown()
                         }
-                        if (read == 0) continue
-                        pendingBuf.append(charBuf, 0, read)
-                        val parsed = AiStudioBidiJspbCodec.parseLengthPrefixedFrames(pendingBuf.toString())
-                        pendingBuf.setLength(0)
-                        if (parsed.remaining.isNotEmpty()) {
-                            pendingBuf.append(parsed.remaining)
-                        }
-                        for (frameJson in parsed.frames) {
-                            val chunkNum = backchannelChunksReceived.incrementAndGet()
-                            processBackchannelFrame(chunkNum, frameJson)
-                        }
-                    }
-                }
-                activeBackchannelCall = null
 
+                        override fun onError(message: String) {
+                            streamErr.compareAndSet(null, IOException("WEBCHANNEL_BACKCHANNEL_FETCH_ERR: $message"))
+                            doneLatch.countDown()
+                        }
+                    },
+                )
+                activeBackchannelStreamId.set(streamId)
+
+                while (!closed.get()) {
+                    if (doneLatch.await(500L, TimeUnit.MILLISECONDS)) break
+                }
+                activeBackchannelStreamId.compareAndSet(streamId, 0)
+
+                val err = streamErr.get()
+                if (err != null) {
+                    throw err
+                }
                 if (!closed.get()) {
-                    // Clean EOF on long-poll -> reconnect preserving SID, gsessionid, AID
                     val rc = backchannelReconnects.incrementAndGet()
                     logger.log(2, TAG, "BACKCHANNEL_RECONNECT_AFTER_EOF count=$rc aid=$currentAid")
                 }
             } catch (e: Throwable) {
-                activeBackchannelCall = null
                 if (closed.get()) break
                 consecutiveErrors++
                 logger.log(
@@ -543,35 +544,33 @@ internal class AiStudioWebChannelTransport(
             .addQueryParameter("TYPE", "terminate")
             .addQueryParameter("zx", randomZx())
             .build()
-        val req = applyCommonHeaders(
-            Request.Builder().url(url).post(FormBody.Builder().build()),
-            authSnapshot,
-        ).build()
-        runCatching {
-            forwardClient.newCall(req).execute().use { resp ->
-                logger.log(3, TAG, "TERMINATE_SENT status=${resp.code}")
-            }
-        }
+            .toString()
+        val headers = buildBrowserHeaders(authSnapshot = authSnapshot)
+        webHost.wcTerminate(url, headers)
+        logger.log(3, TAG, "TERMINATE_DISPATCHED via=chromium_fetch")
     }
 
-    private fun applyCommonHeaders(
-        builder: Request.Builder,
+    private fun buildBrowserHeaders(
         authSnapshot: AiStudioSessionAuthProvider.AuthSnapshot,
-    ): Request.Builder {
-        builder
-            .header("Authorization", authSnapshot.freshAuthorizationHeader())
-            .header("Cookie", authSnapshot.cookieHeader)
-            .header("Origin", AiStudioSessionAuthProvider.ORIGIN)
-            .header("Referer", AiStudioSessionAuthProvider.REFERER)
-            .header("User-Agent", authSnapshot.userAgent)
-            .header("X-Goog-Api-Key", authSnapshot.apiKey)
-            .header("X-Goog-AuthUser", authSnapshot.authUser)
-            .header("X-AIStudio-Visit-Id", authSnapshot.visitId)
-            .header("X-User-Agent", "grpc-web-javascript/0.1")
+        contentType: String? = null,
+        webChannelContentType: String? = null,
+    ): Map<String, String> {
+        val headers = LinkedHashMap<String, String>(10)
+        headers["Authorization"] = authSnapshot.freshAuthorizationHeader()
+        headers["X-Goog-Api-Key"] = authSnapshot.apiKey
+        headers["X-Goog-AuthUser"] = authSnapshot.authUser
+        headers["X-AIStudio-Visit-Id"] = authSnapshot.visitId
+        headers["X-User-Agent"] = "grpc-web-javascript/0.1"
         if (!authSnapshot.g1Tier.isNullOrBlank()) {
-            builder.header("X-AIStudio-G1-Tier", authSnapshot.g1Tier)
+            headers["X-AIStudio-G1-Tier"] = authSnapshot.g1Tier
         }
-        return builder
+        if (!contentType.isNullOrBlank()) {
+            headers["Content-Type"] = contentType
+        }
+        if (!webChannelContentType.isNullOrBlank()) {
+            headers["X-WebChannel-Content-Type"] = webChannelContentType
+        }
+        return headers
     }
 
     private fun updateMaxQueued(current: Long) {

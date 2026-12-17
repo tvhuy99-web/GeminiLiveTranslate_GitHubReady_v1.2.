@@ -101,7 +101,31 @@ internal class AiStudioWaaWebViewHost(
         val startedAtMs: Long = SystemClock.elapsedRealtime(),
     )
 
+    data class FetchResult(
+        val status: Int,
+        val body: String,
+        val gsessionId: String,
+    )
+
+    interface BackchannelStreamListener {
+        fun onConnected(status: Int, contentType: String)
+        fun onHttpFail(status: Int, body: String)
+        fun onChunk(text: String)
+        fun onEof()
+        fun onError(message: String)
+    }
+
+    private data class PendingFetch(
+        val latch: CountDownLatch = CountDownLatch(1),
+        val result: AtomicReference<FetchResult?> = AtomicReference(null),
+        val error: AtomicReference<String?> = AtomicReference(null),
+    )
+
     private val pendingSigns = ConcurrentHashMap<Int, PendingSign>()
+    private val fetchSeq = AtomicInteger(0)
+    private val pendingFetches = ConcurrentHashMap<Int, PendingFetch>()
+    private val streamSeq = AtomicInteger(0)
+    private val activeStreams = ConcurrentHashMap<Int, BackchannelStreamListener>()
 
     fun bootstrapConfig(timeoutMs: Long = 25_000L): SniffedConfig {
         val startedAt = SystemClock.elapsedRealtime()
@@ -185,21 +209,35 @@ internal class AiStudioWaaWebViewHost(
         authSnapshot: AiStudioSessionAuthProvider.AuthSnapshot,
         timeoutMs: Long = 20_000L,
     ) {
-        if (vmReady.get()) return
         val startedAt = SystemClock.elapsedRealtime()
+        if (vmReady.get()) {
+            logger.log(2, TAG, "WAA_INIT_COMPLETE source=page_native_already_ready ms=0")
+            return
+        }
         logger.log(
             2,
             TAG,
             "WAA_INIT_START waaApiKey=${AiStudioSessionAuthProvider.maskKey(authSnapshot.waaApiKey)} timeoutMs=$timeoutMs",
         )
 
-        // Step 1: POST Waa/Create via OkHttp using the dedicated waa-pa API key
+        // First wait briefly for the real aistudio.google.com page's own native BotGuard VM
+        val nativeWaitMs = timeoutMs.coerceAtMost(6_000L)
+        if (vmReadyLatch.await(nativeWaitMs, TimeUnit.MILLISECONDS) && vmReady.get()) {
+            val elapsed = SystemClock.elapsedRealtime() - startedAt
+            logger.log(2, TAG, "WAA_INIT_COMPLETE source=page_native ms=$elapsed")
+            return
+        }
+        if (closed.get()) throw IllegalStateException("WAA_HOST_CLOSED")
+        logger.log(2, TAG, "WAA_PAGE_NATIVE_WAIT_EXPIRED ms=${SystemClock.elapsedRealtime() - startedAt} fallback=manual_waa_create")
+
+        // Fallback Step 1: POST Waa/Create via OkHttp using the dedicated waa-pa API key
         val createBody = JSONArray().put(WAA_REQUEST_KEY).toString()
         val createReq = Request.Builder()
             .url(WAA_CREATE_URL)
             .post(createBody.toRequestBody("application/json+protobuf".toMediaType()))
             .header("Content-Type", "application/json+protobuf")
             .header("X-Goog-Api-Key", authSnapshot.waaApiKey)
+            .header("X-Goog-AuthUser", authSnapshot.authUser)
             .header("X-User-Agent", "grpc-web-javascript/0.1")
             .header("Origin", AiStudioSessionAuthProvider.ORIGIN)
             .header("Referer", AiStudioSessionAuthProvider.REFERER)
@@ -341,9 +379,106 @@ internal class AiStudioWaaWebViewHost(
         return proof
     }
 
+    fun wcFetchText(
+        method: String,
+        url: String,
+        headers: Map<String, String>,
+        body: String?,
+        timeoutMs: Long = 25_000L,
+    ): FetchResult {
+        if (closed.get()) throw IOException("WAA_HOST_CLOSED")
+        val reqId = fetchSeq.incrementAndGet()
+        val pending = PendingFetch()
+        pendingFetches[reqId] = pending
+
+        val hdrJson = JSONObject()
+        for ((k, v) in headers) {
+            hdrJson.put(k, v)
+        }
+        val bodyArg = if (body != null) JSONObject.quote(body) else "null"
+        val js = "window.__AIS_WAA__ && window.__AIS_WAA__.wcFetchText(" +
+            "$reqId, ${JSONObject.quote(method)}, ${JSONObject.quote(url)}, $hdrJson, $bodyArg);"
+        main.post {
+            val wv = webView
+            if (wv == null || closed.get()) {
+                pending.error.set("WEBVIEW_CLOSED_DURING_FETCH")
+                pending.latch.countDown()
+            } else {
+                wv.evaluateJavascript(js, null)
+            }
+        }
+
+        val ok = pending.latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        pendingFetches.remove(reqId)
+        val err = pending.error.get()
+        val res = pending.result.get()
+        if (!ok || err != null || res == null) {
+            throw IOException(err ?: "WEBVIEW_FETCH_TIMEOUT_${timeoutMs}ms")
+        }
+        return res
+    }
+
+    fun wcOpenBackchannel(
+        url: String,
+        headers: Map<String, String>,
+        streamListener: BackchannelStreamListener,
+    ): Int {
+        if (closed.get()) throw IOException("WAA_HOST_CLOSED")
+        val streamId = streamSeq.incrementAndGet()
+        activeStreams[streamId] = streamListener
+
+        val hdrJson = JSONObject()
+        for ((k, v) in headers) {
+            hdrJson.put(k, v)
+        }
+        val js = "window.__AIS_WAA__ && window.__AIS_WAA__.wcOpenBackchannel(" +
+            "$streamId, ${JSONObject.quote(url)}, $hdrJson);"
+        main.post {
+            val wv = webView
+            if (wv == null || closed.get()) {
+                activeStreams.remove(streamId)?.onError("WEBVIEW_CLOSED_BEFORE_BC")
+            } else {
+                wv.evaluateJavascript(js, null)
+            }
+        }
+        return streamId
+    }
+
+    fun wcCloseBackchannel(streamId: Int) {
+        if (streamId <= 0) return
+        activeStreams.remove(streamId)
+        main.post {
+            val wv = webView ?: return@post
+            wv.evaluateJavascript(
+                "window.__AIS_WAA__ && window.__AIS_WAA__.wcCloseBackchannel($streamId);",
+                null,
+            )
+        }
+    }
+
+    fun wcTerminate(url: String, headers: Map<String, String>) {
+        val hdrJson = JSONObject()
+        for ((k, v) in headers) {
+            hdrJson.put(k, v)
+        }
+        val js = "window.__AIS_WAA__ && window.__AIS_WAA__.wcTerminate(${JSONObject.quote(url)}, $hdrJson);"
+        main.post {
+            val wv = webView ?: return@post
+            wv.evaluateJavascript(js, null)
+        }
+    }
+
     fun close() {
         if (!closed.compareAndSet(false, true)) return
-        logger.log(2, TAG, "HOST_CLOSE pendingSigns=${pendingSigns.size}")
+        logger.log(2, TAG, "HOST_CLOSE pendingSigns=${pendingSigns.size} pendingFetches=${pendingFetches.size} activeStreams=${activeStreams.size}")
+        pendingFetches.values.forEach { pf ->
+            pf.error.compareAndSet(null, "WAA_HOST_CLOSED")
+            pf.latch.countDown()
+        }
+        pendingFetches.clear()
+        val streamsCopy = activeStreams.values.toList()
+        activeStreams.clear()
+        streamsCopy.forEach { runCatching { it.onError("WAA_HOST_CLOSED") } }
         pendingSigns.values.forEach { p ->
             p.error.compareAndSet(null, "WAA_HOST_CLOSED")
             p.latch.countDown()
@@ -572,15 +707,71 @@ internal class AiStudioWaaWebViewHost(
                 }
 
                 "WAA_VM_READY" -> {
-                    vmReady.set(true)
+                    val alreadyReady = !vmReady.compareAndSet(false, true)
                     logger.log(
                         2,
                         TAG,
-                        "WAA_VM_READY hash=${payload.optString("hash").take(16)} " +
+                        "WAA_VM_READY source=${payload.optString("source", "manual")} alreadyReady=$alreadyReady " +
+                            "hash=${payload.optString("hash").take(16)} " +
                             "globalName=${payload.optString("globalName")} " +
                             "programLen=${payload.optInt("programLen")} ms=${payload.optLong("ms")}",
                     )
                     vmReadyLatch.countDown()
+                }
+
+                "WC_FETCH_RESULT" -> {
+                    val reqId = payload.optInt("reqId", -1)
+                    val pf = pendingFetches[reqId]
+                    if (pf != null) {
+                        pf.result.set(
+                            FetchResult(
+                                status = payload.optInt("status", 0),
+                                body = payload.optString("body", ""),
+                                gsessionId = payload.optString("gsessionid", ""),
+                            ),
+                        )
+                        pf.latch.countDown()
+                    }
+                }
+
+                "WC_FETCH_ERROR" -> {
+                    val reqId = payload.optInt("reqId", -1)
+                    val pf = pendingFetches[reqId]
+                    if (pf != null) {
+                        pf.error.set(payload.optString("error", "WEBVIEW_FETCH_ERROR"))
+                        pf.latch.countDown()
+                    }
+                }
+
+                "WC_BC_CONNECTED" -> {
+                    val streamId = payload.optInt("streamId", -1)
+                    activeStreams[streamId]?.onConnected(
+                        status = payload.optInt("status", 200),
+                        contentType = payload.optString("contentType", ""),
+                    )
+                }
+
+                "WC_BC_HTTP_FAIL" -> {
+                    val streamId = payload.optInt("streamId", -1)
+                    activeStreams.remove(streamId)?.onHttpFail(
+                        status = payload.optInt("status", 0),
+                        body = payload.optString("body", ""),
+                    )
+                }
+
+                "WC_BC_CHUNK" -> {
+                    val streamId = payload.optInt("streamId", -1)
+                    activeStreams[streamId]?.onChunk(payload.optString("text", ""))
+                }
+
+                "WC_BC_EOF" -> {
+                    val streamId = payload.optInt("streamId", -1)
+                    activeStreams.remove(streamId)?.onEof()
+                }
+
+                "WC_BC_ERROR" -> {
+                    val streamId = payload.optInt("streamId", -1)
+                    activeStreams.remove(streamId)?.onError(payload.optString("error", "WEBVIEW_BC_ERROR"))
                 }
 
                 "WAA_VM_ERROR" -> {
@@ -956,10 +1147,169 @@ internal class AiStudioWaaWebViewHost(
     }
   }
 
+  (function hookBotGuard(){
+    let currentBg=window.botguard;
+    function wrapBg(obj){
+      if(!obj||typeof obj!=='object'||obj.__aisWrapped)return obj;
+      if(typeof obj.a==='function'){
+        const origA=obj.a;
+        obj.a=function(){
+          try{
+            if(typeof arguments[1]==='function'&&!state.vmReady){
+              const origCb=arguments[1];
+              const progLen=typeof arguments[0]==='string'?arguments[0].length:0;
+              const t0=Date.now();
+              arguments[1]=function(aFn){
+                try{
+                  if(typeof aFn==='function'&&!state.vmReady){
+                    state.asyncSnapshotFn=aFn;
+                    state.vmHash='page_native';
+                    state.vmGlobalName='botguard';
+                    state.vmReady=true;
+                    emit('WAA_VM_READY',{
+                      source:'page_native',
+                      hash:'page_native',
+                      globalName:'botguard',
+                      programLen:progLen,
+                      ms:Date.now()-t0
+                    });
+                  }
+                }catch(_){}
+                return origCb.apply(this,arguments);
+              };
+            }
+          }catch(_){}
+          return origA.apply(this,arguments);
+        };
+        try{obj.__aisWrapped=true;}catch(_){}
+      }
+      return obj;
+    }
+    if(currentBg)currentBg=wrapBg(currentBg);
+    try{
+      Object.defineProperty(window,'botguard',{
+        configurable:true,
+        enumerable:true,
+        get:function(){return currentBg;},
+        set:function(v){currentBg=wrapBg(v);}
+      });
+    }catch(_){}
+  })();
+
+  const bcControllers={};
+
+  async function wcFetchText(reqId,method,url,headersObj,bodyStr){
+    try{
+      const opts={
+        method:method||'POST',
+        credentials:'include',
+        headers:headersObj||{}
+      };
+      if(bodyStr!==null&&bodyStr!==undefined){
+        opts.body=bodyStr;
+      }
+      const resp=await window.fetch(url,opts);
+      const text=await resp.text();
+      const gs=resp.headers.get('X-HTTP-Session-Id')||resp.headers.get('gsessionid')||'';
+      emit('WC_FETCH_RESULT',{
+        reqId:reqId,
+        status:resp.status,
+        body:text,
+        gsessionid:gs
+      });
+    }catch(e){
+      emit('WC_FETCH_ERROR',{
+        reqId:reqId,
+        error:String(e&&e.message||e)
+      });
+    }
+  }
+
+  async function wcOpenBackchannel(streamId,url,headersObj){
+    const ctrl=typeof AbortController==='function'?new AbortController():null;
+    if(ctrl)bcControllers[streamId]=ctrl;
+    try{
+      const opts={
+        method:'GET',
+        credentials:'include',
+        headers:headersObj||{}
+      };
+      if(ctrl)opts.signal=ctrl.signal;
+      const resp=await window.fetch(url,opts);
+      if(!resp.ok){
+        let errText='';
+        try{errText=await resp.text();}catch(_){}
+        delete bcControllers[streamId];
+        emit('WC_BC_HTTP_FAIL',{
+          streamId:streamId,
+          status:resp.status,
+          body:errText.slice(0,500)
+        });
+        return;
+      }
+      emit('WC_BC_CONNECTED',{
+        streamId:streamId,
+        status:resp.status,
+        contentType:resp.headers.get('Content-Type')||''
+      });
+      if(!resp.body||typeof resp.body.getReader!=='function'){
+        const fullText=await resp.text();
+        if(fullText)emit('WC_BC_CHUNK',{streamId:streamId,text:fullText});
+        delete bcControllers[streamId];
+        emit('WC_BC_EOF',{streamId:streamId});
+        return;
+      }
+      const reader=resp.body.getReader();
+      const decoder=new TextDecoder('utf-8');
+      while(true){
+        const r=await reader.read();
+        if(r.done)break;
+        if(r.value&&r.value.length>0){
+          const chunk=decoder.decode(r.value,{stream:true});
+          if(chunk)emit('WC_BC_CHUNK',{streamId:streamId,text:chunk});
+        }
+      }
+      const tail=decoder.decode();
+      if(tail)emit('WC_BC_CHUNK',{streamId:streamId,text:tail});
+      delete bcControllers[streamId];
+      emit('WC_BC_EOF',{streamId:streamId});
+    }catch(e){
+      delete bcControllers[streamId];
+      if(e&&e.name==='AbortError'){
+        emit('WC_BC_EOF',{streamId:streamId});
+      }else{
+        emit('WC_BC_ERROR',{streamId:streamId,error:String(e&&e.message||e)});
+      }
+    }
+  }
+
+  function wcCloseBackchannel(streamId){
+    const ctrl=bcControllers[streamId];
+    delete bcControllers[streamId];
+    if(ctrl){
+      try{ctrl.abort();}catch(_){}
+    }
+  }
+
+  function wcTerminate(url,headersObj){
+    try{
+      window.fetch(url,{
+        method:'POST',
+        credentials:'include',
+        headers:headersObj||{},
+        body:''
+      }).catch(function(){});
+    }catch(_){}
+  }
+
   window.__AIS_WAA__={
     installed:true,
     bootProgram:bootProgram,
-    sign:sign
+    sign:sign,
+    wcFetchText:wcFetchText,
+    wcOpenBackchannel:wcOpenBackchannel,
+    wcCloseBackchannel:wcCloseBackchannel,
+    wcTerminate:wcTerminate
   };
 })();
         """.trimIndent()

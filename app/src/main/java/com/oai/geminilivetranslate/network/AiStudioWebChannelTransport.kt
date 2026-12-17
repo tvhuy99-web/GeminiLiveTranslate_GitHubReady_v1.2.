@@ -198,12 +198,18 @@ internal class AiStudioWebChannelTransport(
             .add("count", "0")
             .build()
 
-        val request = applyCommonHeaders(Request.Builder().url(url).post(form), authSnapshot).build()
+        val request = applyCommonHeaders(
+            Request.Builder()
+                .url(url)
+                .post(form)
+                .header("X-WebChannel-Content-Type", "application/json+protobuf"),
+            authSnapshot,
+        ).build()
         logger.log(
             2,
             TAG,
             "HANDSHAKE_TX rid=$rid tier=${authSnapshot.g1Tier ?: "none"} authUser=${authSnapshot.authUser} " +
-                "visitId=${authSnapshot.visitId.take(8)}...",
+                "visitId=${authSnapshot.visitId.take(8)}... wcContentType=application/json+protobuf",
         )
 
         forwardClient.newCall(request).execute().use { resp ->

@@ -691,7 +691,9 @@ internal object AiStudioBidiJspbCodec {
         return events
     }
 
-    fun mapRpcCodeToHttp(code: Int): Int = when (code) {
+    fun mapRpcCodeToHttp(code: Int): Int = when {
+        code in 400..599 -> code
+        else -> when (code) {
         3, 9, 11 -> 400
         16 -> 401
         7 -> 403
@@ -703,6 +705,7 @@ internal object AiStudioBidiJspbCodec {
         14 -> 503
         4 -> 504
         else -> 502
+        }
     }
 
     private fun setSlot(array: JSONArray, index: Int, value: Any?) {

@@ -7,7 +7,15 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.pm.PackageManager
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
 import android.media.projection.MediaProjection
+import androidx.core.content.ContextCompat
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
@@ -38,6 +46,10 @@ class LiveVideoDescriptionService : Service() {
     private var frameCapture: ScreenFrameCapture? = null
     private var liveClient: ScreenDescriptionLiveClient? = null
     private var outputPlayer: StreamingPcmPlayer? = null
+    private var micRecord: AudioRecord? = null
+    private var micEchoCanceler: AcousticEchoCanceler? = null
+    private var micThread: Thread? = null
+    private var activeMicEnabled: Boolean = false
     private var projectionCallback: MediaProjection.Callback? = null
     private val stopping = AtomicBoolean(false)
     private val frameDispatchSeq = AtomicLong(0L)
@@ -73,7 +85,13 @@ class LiveVideoDescriptionService : Service() {
         transcript.setLength(0)
         lastTranscriptChunk = ""
         publish("Đang khởi động...", running = true, transcriptText = "", error = null)
-        startForegroundNow("Đang khởi động...")
+        val micRequested = preferences.loadLiveMicEnabled()
+        val hasMicPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        activeMicEnabled = micRequested && hasMicPerm
+        if (micRequested && !hasMicPerm) {
+            logger.log(1, TAG, "Thiếu quyền RECORD_AUDIO; tạm giữ chế độ im lặng")
+        }
+        startForegroundNow("Đang khởi động...", includeMic = activeMicEnabled)
 
         val connectionMode = AiConnectionModeStore(this).load()
         val apiKey = if (connectionMode == AiConnectionModeStore.MODE_API_KEY) {
@@ -115,6 +133,10 @@ class LiveVideoDescriptionService : Service() {
 
         val settings = preferences.load()
         val customPrompt = preferences.loadLiveDescriptionPrompt()
+        val selectedModel = preferences.loadScreenDescriptionLiveModel()
+        val activeModel = AppPreferences.resolveActiveScreenDescriptionLiveModel(selectedModel)
+        // Strict no-fallback policy: always run the exact selected model and report errors directly.
+        logger.log(2, TAG, "MODEL_SELECTED model=$activeModel modelFallback=false")
             .trim()
             .takeIf(String::isNotBlank)
         val player = StreamingPcmPlayer(
@@ -220,10 +242,11 @@ class LiveVideoDescriptionService : Service() {
                                     "dispatchesBeforeStart=${frameDispatchSeq.get()}",
                             )
                             publish("Đang mô tả thời gian thực", running = true)
+                            if (activeMicEnabled) startMicCapture()
                             logger.log(
                                 2,
                                 TAG,
-                                "LIVE_READY model=${GeminiScreenDescriptionLiveClient.MODEL} screen=true micInput=false " +
+                                "LIVE_READY model=$activeModel screen=true micInput=$activeMicEnabled " +
                                     "audioOutput=true language=$outputLanguage connectionMode=$connectionMode backend=$selectedBackend " +
                                         "promptSource=${if (customPrompt == null) "default" else "custom"} " +
                                     "promptChars=${customPrompt?.length ?: 0}",
@@ -261,13 +284,15 @@ class LiveVideoDescriptionService : Service() {
             },
             systemPrompt = customPrompt,
             voiceName = preferences.loadScreenDescriptionVoiceName().takeIf(String::isNotBlank),
+            voiceLanguage = preferences.loadScreenDescriptionVoiceLanguage(),
             proactiveVideo = preferences.loadProactiveVideoEnabled(),
+            model = activeModel,
         )
         liveClient = client
         logger.log(
             2,
             TAG,
-            "START model=${GeminiScreenDescriptionLiveClient.MODEL} input=screen-jpeg maxFps=1 micInput=false " +
+            "START model=$activeModel input=screen-jpeg maxFps=1 micInput=$activeMicEnabled " +
                 "audioOutput=true connectionMode=$connectionMode backend=$selectedBackend " +
                     "promptSource=${if (customPrompt == null) "default" else "custom"} " +
                 "promptChars=${customPrompt?.length ?: 0}",
@@ -314,6 +339,7 @@ class LiveVideoDescriptionService : Service() {
             return
         }
 
+        stopMicCapture()
         runCatching { frameCapture?.close() }
         frameCapture = null
         runCatching { liveClient?.close() }
@@ -341,7 +367,7 @@ class LiveVideoDescriptionService : Service() {
             @Suppress("DEPRECATION")
             stopForeground(true)
         }
-        logger.log(2, TAG, "STOP reason=${message.take(240)} micInput=false")
+        logger.log(2, TAG, "STOP reason=${message.take(240)} micInput=$activeMicEnabled")
         if (stopSelfAfter) stopSelf()
     }
 
@@ -360,14 +386,83 @@ class LiveVideoDescriptionService : Service() {
         if (running) updateNotification(status)
     }
 
-    private fun startForegroundNow(status: String) {
+    private fun startForegroundNow(status: String, includeMic: Boolean = false) {
+        val baseTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        val serviceTypes = if (includeMic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            baseTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        } else {
+            baseTypes
+        }
         ServiceCompat.startForeground(
             this,
             NOTIFICATION_ID,
             buildNotification(status),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+            serviceTypes,
         )
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startMicCapture() {
+        if (micThread != null || stopping.get()) return
+        val sampleRate = 16_000
+        val minBuf = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        val bufferSize = maxOf(minBuf, 3_200 * 2)
+        val recorder = runCatching {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                bufferSize,
+            )
+        }.getOrElse {
+            logger.log(1, TAG, "Không khởi tạo được micro cho chế độ tương tác", it)
+            return
+        }
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            recorder.release()
+            logger.log(1, TAG, "AudioRecord không sẵn sàng")
+            return
+        }
+        if (AcousticEchoCanceler.isAvailable()) {
+            micEchoCanceler = runCatching {
+                AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
+            }.getOrNull()
+        }
+        micRecord = recorder
+        recorder.startRecording()
+        val thread = Thread({
+            val chunk = ByteArray(3_200)
+            while (!stopping.get() && !Thread.currentThread().isInterrupted) {
+                val read = recorder.read(chunk, 0, chunk.size)
+                if (read > 0) {
+                    val data = if (read == chunk.size) chunk.copyOf() else chunk.copyOf(read)
+                    liveClient?.sendAudioChunk(data)
+                }
+            }
+        }, "LiveDescMicCapture").apply { isDaemon = true }
+        micThread = thread
+        thread.start()
+        logger.log(2, TAG, "MIC_CAPTURE_ACTIVE sampleRate=16000 aec=${micEchoCanceler != null}")
+    }
+
+    private fun stopMicCapture() {
+        val thread = micThread
+        micThread = null
+        thread?.interrupt()
+        val aec = micEchoCanceler
+        micEchoCanceler = null
+        runCatching { aec?.release() }
+        val recorder = micRecord
+        micRecord = null
+        runCatching { recorder?.stop() }
+        runCatching { recorder?.release() }
+        activeMicEnabled = false
     }
 
     private fun updateNotification(status: String) {

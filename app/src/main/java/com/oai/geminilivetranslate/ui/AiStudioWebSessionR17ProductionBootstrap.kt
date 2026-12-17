@@ -169,7 +169,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
       for(const k of ['inputAudioTranscription','input_audio_transcription']){if(Object.prototype.hasOwnProperty.call(node,k)){delete node[k];changed++;}}
       const ck=Object.prototype.hasOwnProperty.call(node,'context_window_compression')?'context_window_compression':'contextWindowCompression';
       if(!node[ck]||typeof node[ck]!=='object'){node[ck]={slidingWindow:{}};changed++;}
-      if(state.proactiveVideo){
+      if(state.proactiveVideo && String(state.targetModel||'').toLowerCase()!=='gemini-live-duplex-1'){
         const pk=Object.prototype.hasOwnProperty.call(node,'proactivity')?'proactivity':'proactivity';
         node[pk]={proactiveAudio:true,proactiveVideo:true};changed++;
       }

@@ -93,11 +93,12 @@ class TtsSettingsActivity : AppCompatActivity() {
         }
 
         fun sectionLabel(text: String, target: View) {
+            target.contentDescription = text
             content.addView(TextView(this).apply {
                 this.text = text
                 textSize = 17f
                 setPadding(0, dp(14), 0, dp(4))
-                labelFor = target.id
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             })
         }
 
@@ -134,7 +135,7 @@ class TtsSettingsActivity : AppCompatActivity() {
             }
             val title = TextView(this).apply {
                 textSize = 17f
-                labelFor = bar.id
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
             fun display(value: Float) {
                 title.text = "$label  ${String.format(java.util.Locale.getDefault(), "%.1f", value)}×"

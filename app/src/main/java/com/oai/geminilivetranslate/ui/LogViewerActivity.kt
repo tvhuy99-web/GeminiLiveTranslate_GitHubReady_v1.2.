@@ -108,7 +108,7 @@ class LogViewerActivity : AppCompatActivity() {
             text = "Mức thông tin được ghi"
             textSize = 18f
             setPadding(0, dp(8), 0, dp(4))
-            ViewCompat.setAccessibilityHeading(this, true)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         })
 
         val selectedLevel = current.logLevel.coerceIn(0, levelLabels.lastIndex)

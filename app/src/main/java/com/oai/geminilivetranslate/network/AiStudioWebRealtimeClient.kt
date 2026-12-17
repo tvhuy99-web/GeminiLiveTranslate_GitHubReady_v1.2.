@@ -802,7 +802,7 @@ internal class AiStudioWebRealtimeClient(
             "null"
         }
         val proactiveJs = if (screenDescription && proactiveVideo) "true" else "false"
-        val heartbeatEnabledJs = if (screenDescription && !proactiveVideo) "true" else "false"
+        val heartbeatEnabledJs = if (screenDescription && !proactiveVideo && screenDescriptionModel != GeminiLiveDuplexScreenClient.MODEL) "true" else "false"
         val directScreenCall = if (screenDescription) {
             "(window.__AIS_LIVE_DIRECT_ENGINE__&&typeof window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat==='function'?window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat($heartbeatEnabledJs,$screenHeartbeat):({ok:false,error:'r14-screen-heartbeat-not-installed'}))"
         } else {

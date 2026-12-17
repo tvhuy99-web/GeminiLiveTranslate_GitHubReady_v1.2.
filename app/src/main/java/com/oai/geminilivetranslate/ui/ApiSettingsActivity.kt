@@ -756,6 +756,7 @@ class ApiSettingsActivity : AppCompatActivity() {
             addView(TextView(this@ApiSettingsActivity).apply {
                 text = title
                 textSize = 14f
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 layoutParams = LinearLayout.LayoutParams(
                     0,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -774,6 +775,7 @@ class ApiSettingsActivity : AppCompatActivity() {
     private fun label(textValue: String): TextView = TextView(this).apply {
         text = textValue
         textSize = 14f
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         setPadding(0, dp(8), 0, dp(3))
     }
 

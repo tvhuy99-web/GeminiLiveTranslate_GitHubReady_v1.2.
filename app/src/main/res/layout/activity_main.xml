@@ -40,7 +40,7 @@
                 android:id="@+id/processingModeLabel"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:labelFor="@id/processingModeSpinner"
+                android:importantForAccessibility="no"
                 android:text="Chế độ:"
                 android:textSize="16sp" />
 
@@ -70,7 +70,7 @@
                     android:id="@+id/videoDescriptionModeLabel"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:labelFor="@id/videoDescriptionModeSpinner"
+                    android:importantForAccessibility="no"
                     android:text="Kiểu mô tả:"
                     android:textSize="16sp" />
 
@@ -96,7 +96,7 @@
                 android:id="@+id/audioSourceLabel"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:labelFor="@id/audioSourceSpinner"
+                android:importantForAccessibility="no"
                 android:text="Nguồn âm thanh:"
                 android:textSize="16sp" />
 
@@ -128,7 +128,7 @@
                 android:id="@+id/micLanguageLabel"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:labelFor="@id/micLanguageSpinner"
+                android:importantForAccessibility="no"
                 android:text="Ngôn ngữ cần dịch sang:"
                 android:textSize="16sp" />
 
@@ -244,7 +244,7 @@
                 android:id="@+id/fileSpeedLabel"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:labelFor="@id/fileSpeedSeekBar"
+                android:importantForAccessibility="no"
                 android:text="Tốc độ phát tệp: 1.0×"
                 android:textSize="15sp" />
 
@@ -279,7 +279,7 @@
             android:id="@+id/translatedVolumeLabel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:labelFor="@id/translatedVolumeSeekBar"
+            android:importantForAccessibility="no"
             android:text="Âm lượng giọng dịch"
             android:textSize="15sp" />
 
@@ -310,7 +310,7 @@
                 android:id="@+id/aiAudioStreamLabel"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:labelFor="@id/aiAudioStreamSpinner"
+                android:importantForAccessibility="no"
                 android:text="Cách phát giọng dịch"
                 android:textSize="15sp" />
 

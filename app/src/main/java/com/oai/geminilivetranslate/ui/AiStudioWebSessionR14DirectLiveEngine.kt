@@ -398,14 +398,16 @@ object AiStudioWebSessionR14DirectLiveEngine {
   function releaseScreenTurnIfIdle(){
     if(!state.screenTurnInFlight)return;
     const now=Date.now();
-    if(state.lastScreenAudioAt>state.lastScreenHeartbeatAt&&now-state.lastScreenAudioAt>=2200){
+    const spokeThisTurn=state.lastScreenAudioAt>state.lastScreenHeartbeatAt;
+    if(spokeThisTurn&&now-state.lastScreenAudioAt>=900){
       state.screenTurnInFlight=false;state.screenTurnCompletes++;state.lastScreenTurnStallLogAt=0;
       emit('SCREEN_TURN_COMPLETE',{count:state.screenTurnCompletes,reason:'audio-idle',injects:state.screenHeartbeatsInjected});
       return;
     }
-    if(state.lastScreenHeartbeatAt>0&&now-state.lastScreenHeartbeatAt>=12000){
-      state.screenTurnInFlight=false;state.lastScreenTurnStallLogAt=0;
-      emit('SCREEN_TURN_COMPLETE',{count:state.screenTurnCompletes,reason:'timeout',injects:state.screenHeartbeatsInjected});
+    const maxWaitMs=spokeThisTurn?15000:4000;
+    if(state.lastScreenHeartbeatAt>0&&now-state.lastScreenHeartbeatAt>=maxWaitMs){
+      state.screenTurnInFlight=false;state.screenTurnCompletes++;state.lastScreenTurnStallLogAt=0;
+      emit('SCREEN_TURN_COMPLETE',{count:state.screenTurnCompletes,reason:spokeThisTurn?'audio-timeout':'silent-timeout',injects:state.screenHeartbeatsInjected});
     }
   }
   function consumeDomHeartbeat(){
@@ -556,7 +558,7 @@ object AiStudioWebSessionR14DirectLiveEngine {
           promise.then(function(res){
             try{
               const st=Number(res&&res.status||0);
-              if(st>=400||state.streamHeartbeatsInjected<=2){
+              if(st>=400){
                 emit('STREAM_FETCH_STATUS',{status:st,ok:!!(res&&res.ok),wrap:wrapMeta,injects:state.streamHeartbeatsInjected});
               }
             }catch(_){}

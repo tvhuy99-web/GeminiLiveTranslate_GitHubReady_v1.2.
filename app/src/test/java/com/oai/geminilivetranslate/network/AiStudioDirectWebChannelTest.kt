@@ -126,7 +126,8 @@ class AiStudioDirectWebChannelTest {
 
     @Test
     fun parsesHandshakeSidAndForwardAck() {
-        val hsBody = "25\n[[0,[\"c\",\"SID_ABC123\",\"\",8]]]"
+        val hsFrame = """[[0,["c","SID_ABC123","",8]]]"""
+        val hsBody = "${hsFrame.length}\n$hsFrame"
         assertEquals("SID_ABC123", AiStudioBidiJspbCodec.parseHandshakeSid(hsBody))
         assertTrue(AiStudioBidiJspbCodec.isValidForwardAck("[1, 42, 0]"))
         assertFalse(AiStudioBidiJspbCodec.isValidForwardAck("[1, 2]"))

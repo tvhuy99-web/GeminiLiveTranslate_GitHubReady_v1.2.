@@ -1200,11 +1200,12 @@ internal class AiStudioWebRealtimeClient(
                     kind == "R14_INJECT_HTTP_2XX" ||
                     kind == "R14_INJECT_HTTP_ERROR" ||
                     kind == "R14_INJECT_ZERO_STATUS_END" ||
-                    kind == "R14_SCREEN_HEARTBEAT_DOM_SENT" ||
                     kind == "R14_SCREEN_HEARTBEAT_INJECTED" ||
-                    kind == "R14_SCREEN_TURN_COMPLETE" ||
-                    kind == "R14_INTERACTION_REQ_SHAPE" ->
+                    kind == "R14_SCREEN_TURN_COMPLETE" ->
                     logger.log(if (kind.contains("ERROR")) 1 else 3, "AiStudioTransport", "JS_$kind ${safe(text, 1200)}")
+                kind == "R14_INTERACTION_REQ_SHAPE" ||
+                    kind == "R14_SCREEN_HEARTBEAT_DOM_SENT" ->
+                    logger.log(2, "AiStudioTransport", "JS_$kind ${safe(text, 1200)}")
                 kind == "R16_INTERACTION_SHAPE" ->
                     logger.log(2, "AiStudioOutput", "JS_$kind ${safe(text, 400)}")
                 kind == "R16_CHUNK_PARSE_ERROR" || kind == "R16_OUTPUT_BRIDGE_ERROR" ->

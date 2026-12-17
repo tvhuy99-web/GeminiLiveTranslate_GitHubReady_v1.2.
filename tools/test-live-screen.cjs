@@ -20,7 +20,7 @@ function fixture() {
         }
       }
     },
-    URL, URLSearchParams, Event, KeyboardEvent: Event, location:new URL('https://aistudio.google.com/'),
+    URL, URLSearchParams, TextDecoder, Event, KeyboardEvent: Event, location:new URL('https://aistudio.google.com/'),
     navigator:{}, document:{querySelectorAll:()=>nodes}, addEventListener(){},
     Date:{now:()=>now}, getComputedStyle:()=>({}), setInterval(){},
     fetch:async()=>({status:ctx.status||200}),
@@ -109,7 +109,7 @@ async function run(){
     assert.equal(xhr.body,raw);
     tick(3000);pump();tick(500);
     xhr.open('POST',channel);
-    xhr.send('req1___data__='+encodeURIComponent(input.value));
+    xhr.send(new TextEncoder().encode('req1___data__='+encodeURIComponent(input.value)));
     assert.equal(t.state.domHeartbeatsSent,1);
   }
   for(const status of [200,400]){

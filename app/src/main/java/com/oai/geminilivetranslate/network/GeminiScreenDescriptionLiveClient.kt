@@ -1,5 +1,6 @@
 package com.oai.geminilivetranslate.network
 
+import android.graphics.BitmapFactory
 import android.os.SystemClock
 import com.oai.geminilivetranslate.core.SessionLogger
 import okhttp3.HttpUrl
@@ -58,6 +59,9 @@ internal class GeminiScreenDescriptionLiveClient(
     private val explicitlyClosed = AtomicBoolean(false)
     private val terminalDelivered = AtomicBoolean(false)
     private val setupComplete = AtomicBoolean(false)
+    private var lastRequestedScene: IntArray? = null
+    private var lastRequestAt = 0L
+    private var live4Busy = false
     private val turnInFlight = AtomicBoolean(false)
     private val latestPendingFrame = AtomicReference<ByteArray?>(null)
     private val latestResumptionHandle = AtomicReference<String?>(null)
@@ -122,7 +126,7 @@ internal class GeminiScreenDescriptionLiveClient(
                     logger.log(
                         2,
                         TAG,
-                        "WebSocket đã mở generation=$generation; gửi setup visual-only " +
+                        "WebSocket đã mở generation=$generation; gửi setup video " +
                             "resume=${!resumptionHandle.isNullOrBlank()}",
                     )
                     if (!webSocket.send(createSetupMessage(outputLanguage, resumptionHandle, systemPrompt, voiceName, proactiveVideo, model))) {
@@ -197,7 +201,7 @@ internal class GeminiScreenDescriptionLiveClient(
                     logger.log(
                         0,
                         TAG,
-                        "Kết nối Gemini Live visual-only thất bại generation=$generation HTTP=${response?.code}",
+                        "Kết nối Gemini Live thất bại generation=$generation HTTP=${response?.code}",
                         error,
                     )
                     deliverError(error)
@@ -253,7 +257,7 @@ internal class GeminiScreenDescriptionLiveClient(
         logger.log(
             2,
             TAG,
-            "Đóng Live visual-only acceptedFrames=${acceptedFrames.get()} serverFrames=${serverFrames.get()} " +
+            "Đóng Live acceptedFrames=${acceptedFrames.get()} serverFrames=${serverFrames.get()} " +
                 "heartbeats=${heartbeatCount.get()} replacedWhileBusy=${replacedWhileBusy.get()} " +
                 "droppedBackpressure=${droppedByBackpressure.get()} audioChunks=${audioChunks.get()} " +
                 "transcriptEvents=${transcriptEvents.get()} goAway=${goAwayCount.get()} " +
@@ -265,6 +269,7 @@ internal class GeminiScreenDescriptionLiveClient(
         httpClient.connectionPool.evictAll()
     }
 
+    @Synchronized
     private fun drainLatestFrameIfIdle(): SendResult {
         if (explicitlyClosed.get()) return SendResult.CLOSED
         if (!setupComplete.get()) return SendResult.NOT_READY
@@ -277,6 +282,10 @@ internal class GeminiScreenDescriptionLiveClient(
             return SendResult.SENT
         }
 
+        val now = SystemClock.elapsedRealtime()
+        val sample = if (!proactiveVideo && (lastRequestAt == 0L || now - lastRequestAt >= 6_000L)) {
+            sampleScene(frame)
+        } else null
         val frameResult = sendRealtimePayload(createVideoMessage(frame), dropOnBackpressure = true)
         if (frameResult != SendResult.SENT) {
             if (!proactiveVideo) turnInFlight.set(false)
@@ -295,6 +304,12 @@ internal class GeminiScreenDescriptionLiveClient(
 
         if (proactiveVideo) return SendResult.SENT
 
+        // Static keepalive frames and minor overlay changes do not start another turn.
+        if (lastRequestAt != 0L && (sample == null || !sceneChanged(lastRequestedScene, sample))) {
+            turnInFlight.set(false)
+            return SendResult.SENT
+        }
+
         // Keep the frame and its trigger adjacent in WebSocket order. Once the frame was accepted,
         // the tiny heartbeat is intentionally not rejected by the frame backpressure threshold.
         val heartbeatResult = sendHeartbeatDirect()
@@ -304,6 +319,8 @@ internal class GeminiScreenDescriptionLiveClient(
             return heartbeatResult
         }
 
+        lastRequestedScene = sample
+        lastRequestAt = now
         val heartbeats = heartbeatCount.incrementAndGet()
         if (heartbeats == 1L || heartbeats % 20L == 0L) {
             logger.log(3, TAG, "Heartbeat visual=$heartbeats; chờ turnComplete trước cặp kế tiếp")
@@ -358,6 +375,9 @@ internal class GeminiScreenDescriptionLiveClient(
             }
 
             if (root.has("setupComplete")) {
+                lastRequestAt = 0L
+                lastRequestedScene = null
+                live4Busy = false
                 setupComplete.set(true)
                 turnInFlight.set(false)
                 val wasReconnect = reconnecting.getAndSet(false)
@@ -414,7 +434,13 @@ internal class GeminiScreenDescriptionLiveClient(
                         }
                 }
             }
-            if (isTurnFinished(model, serverContent)) {
+            if (model == "gemini-4-live") {
+                when (interactionStatus(serverContent)) {
+                    "IN_PROGRESS" -> live4Busy = true
+                    "IDLE" -> live4Busy = false
+                }
+            }
+            if (!live4Busy && isTurnFinished(model, serverContent)) {
                 turnInFlight.set(false)
                 listener.onTurnComplete()
                 if (goAwayRequested.get()) {
@@ -621,10 +647,38 @@ internal class GeminiScreenDescriptionLiveClient(
             )
             .toString()
 
+        private fun sampleScene(frame: ByteArray): IntArray? {
+            val options = BitmapFactory.Options().apply { inSampleSize = 16 }
+            val bitmap = BitmapFactory.decodeByteArray(frame, 0, frame.size, options) ?: return null
+            return try {
+                IntArray(256) { i ->
+                    bitmap.getPixel((2 * (i % 16) + 1) * bitmap.width / 32, (2 * (i / 16) + 1) * bitmap.height / 32)
+                }
+            } finally {
+                bitmap.recycle()
+            }
+        }
+
+        internal fun sceneChanged(previous: IntArray?, current: IntArray): Boolean {
+            if (previous == null || previous.size != current.size) return true
+            var changed = 0
+            for (i in current.indices) {
+                val a = previous[i]
+                val b = current[i]
+                val diff = kotlin.math.abs((a and 255) - (b and 255)) +
+                    kotlin.math.abs(((a ushr 8) and 255) - ((b ushr 8) and 255)) +
+                    kotlin.math.abs(((a ushr 16) and 255) - ((b ushr 16) and 255))
+                if (diff > 105) changed++
+            }
+            return changed * 4 >= current.size
+        }
+
+        private fun interactionStatus(content: JSONObject): String =
+            content.optString("interactionStatus").ifBlank { content.optString("interaction_status") }.uppercase()
+
         internal fun isTurnFinished(model: String, content: JSONObject): Boolean {
             if (model == "gemini-4-live") {
-                val status = content.optString("interactionStatus").ifBlank { content.optString("interaction_status") }
-                when (status.uppercase()) {
+                when (interactionStatus(content)) {
                     "IN_PROGRESS" -> return false
                     "IDLE" -> return true
                 }

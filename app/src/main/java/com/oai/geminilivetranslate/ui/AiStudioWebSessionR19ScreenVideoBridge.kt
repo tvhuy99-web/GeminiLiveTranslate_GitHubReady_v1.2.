@@ -924,6 +924,10 @@ object AiStudioWebSessionR19ScreenVideoBridge {
     try{
       if(!state.enabled||!/^POST$/i.test(method)||!isLiveChannel(url))return null;
       if(body instanceof URLSearchParams)body=body.toString();
+      if(body instanceof ArrayBuffer||ArrayBuffer.isView(body)){
+        if(body.byteLength>2000000)return null;
+        body=new TextDecoder().decode(body);
+      }
       if(typeof body!=='string')return null;
       const image=state.framesDrawn>0&&/image(?:\/|%2F)jpeg|(?:\/|%2F)9j(?:\/|%2F)/i.test(body);
       const job=pendingDom;
@@ -994,6 +998,12 @@ object AiStudioWebSessionR19ScreenVideoBridge {
           }
           return /\b(send|submit)\b|arrow_upward|gửi/.test(label)&&!/stop|cancel|delete|mic|camera|screen|video|feedback|phản hồi/.test(label);
         });
+        if(!state.composerProbed){
+          state.composerProbed=true;
+          diag('DOM_COMPOSER_PROBE',{tag:tag(el),buttons:buttons.length,
+            run:buttons.some(function(btn){return /\brun\b/i.test(label(btn));}),
+            disabled:buttons.some(function(btn){return btn.disabled||attr(btn,'aria-disabled')==='true';})});
+        }
         if(buttons.length>1)return finishAttempt(job,false,'ambiguous-send');
         const btn=buttons[0];
         if(!btn||btn.disabled||attr(btn,'aria-disabled')==='true'){

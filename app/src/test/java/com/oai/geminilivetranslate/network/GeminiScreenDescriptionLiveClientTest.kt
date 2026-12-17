@@ -11,6 +11,17 @@ import java.util.Base64
 
 class GeminiScreenDescriptionLiveClientTest {
     @Test
+    fun promptsFollowSceneChangesNotStaticRefreshes() {
+        val dark = IntArray(256)
+        val subtitles = IntArray(256) { if (it < 32) 0xffffff else 0 }
+        val cut = IntArray(256) { 0xaaaaaa }
+        assertTrue(GeminiScreenDescriptionLiveClient.sceneChanged(null, dark))
+        assertFalse(GeminiScreenDescriptionLiveClient.sceneChanged(dark, dark))
+        assertFalse(GeminiScreenDescriptionLiveClient.sceneChanged(dark, subtitles))
+        assertTrue(GeminiScreenDescriptionLiveClient.sceneChanged(subtitles, cut))
+    }
+
+    @Test
     fun live4UsesExplicitStatusWhileLive1WaitsForFullTurn() {
         val busy = JSONObject().put("turnComplete", true).put("interactionStatus", "IN_PROGRESS")
         val idle = JSONObject().put("interaction_status", "IDLE")

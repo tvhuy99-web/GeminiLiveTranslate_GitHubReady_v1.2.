@@ -31,6 +31,7 @@ import com.oai.geminilivetranslate.core.LanguageCatalog
 import com.oai.geminilivetranslate.core.SessionLogger
 import com.oai.geminilivetranslate.network.GeminiScreenDescriptionLiveClient
 import com.oai.geminilivetranslate.network.ScreenDescriptionLiveClient
+import com.oai.geminilivetranslate.video.CameraFrameCapture
 import com.oai.geminilivetranslate.video.ScreenFrameCapture
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,6 +45,8 @@ class LiveVideoDescriptionService : Service() {
     private lateinit var logger: SessionLogger
     private var mediaProjection: MediaProjection? = null
     private var frameCapture: ScreenFrameCapture? = null
+    private var cameraCapture: CameraFrameCapture? = null
+    private var activeUseCamera: Boolean = false
     private var liveClient: ScreenDescriptionLiveClient? = null
     private var outputPlayer: StreamingPcmPlayer? = null
     private var micRecord: AudioRecord? = null
@@ -85,13 +88,22 @@ class LiveVideoDescriptionService : Service() {
         transcript.setLength(0)
         lastTranscriptChunk = ""
         publish("Đang khởi động...", running = true, transcriptText = "", error = null)
+        val useCamera = intent.getBooleanExtra(EXTRA_USE_CAMERA, preferences.loadLiveCameraEnabled())
+        activeUseCamera = useCamera
         val micRequested = preferences.loadLiveMicEnabled()
         val hasMicPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         activeMicEnabled = micRequested && hasMicPerm
         if (micRequested && !hasMicPerm) {
             logger.log(1, TAG, "Thiếu quyền RECORD_AUDIO; tạm giữ chế độ im lặng")
         }
-        startForegroundNow("Đang khởi động...", includeMic = activeMicEnabled)
+        if (useCamera) {
+            val hasCamPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            if (!hasCamPerm) {
+                failSession("Thiếu quyền camera")
+                return
+            }
+        }
+        startForegroundNow("Đang khởi động...", includeMic = activeMicEnabled, useCamera = useCamera)
 
         val connectionMode = AiConnectionModeStore(this).load()
         val apiKey = if (connectionMode == AiConnectionModeStore.MODE_API_KEY) {
@@ -105,31 +117,36 @@ class LiveVideoDescriptionService : Service() {
             return
         }
 
-        val resultCode = intent.getIntExtra(EXTRA_PROJECTION_RESULT_CODE, Int.MIN_VALUE)
-        val projectionData = projectionIntent(intent)
-        if (resultCode == Int.MIN_VALUE || projectionData == null) {
-            failSession("Thiếu quyền chia sẻ màn hình")
-            return
-        }
-
-        val projection = runCatching {
-            getSystemService(MediaProjectionManager::class.java)
-                .getMediaProjection(resultCode, projectionData)
-        }.getOrElse {
-            failSession("Không tạo được phiên chia sẻ màn hình: ${it.message ?: it.javaClass.simpleName}", it)
-            return
-        } ?: run {
-            failSession("Android không trả về phiên chia sẻ màn hình")
-            return
-        }
-        mediaProjection = projection
-        val callback = object : MediaProjection.Callback() {
-            override fun onStop() {
-                if (!stopping.get()) stopSession("Quyền chia sẻ màn hình đã kết thúc")
+        val projection: MediaProjection? = if (useCamera) {
+            null
+        } else {
+            val resultCode = intent.getIntExtra(EXTRA_PROJECTION_RESULT_CODE, Int.MIN_VALUE)
+            val projectionData = projectionIntent(intent)
+            if (resultCode == Int.MIN_VALUE || projectionData == null) {
+                failSession("Thiếu quyền chia sẻ màn hình")
+                return
             }
+
+            val created = runCatching {
+                getSystemService(MediaProjectionManager::class.java)
+                    .getMediaProjection(resultCode, projectionData)
+            }.getOrElse {
+                failSession("Không tạo được phiên chia sẻ màn hình: ${it.message ?: it.javaClass.simpleName}", it)
+                return
+            } ?: run {
+                failSession("Android không trả về phiên chia sẻ màn hình")
+                return
+            }
+            mediaProjection = created
+            val callback = object : MediaProjection.Callback() {
+                override fun onStop() {
+                    if (!stopping.get()) stopSession("Quyền chia sẻ màn hình đã kết thúc")
+                }
+            }
+            projectionCallback = callback
+            created.registerCallback(callback, null)
+            created
         }
-        projectionCallback = callback
-        projection.registerCallback(callback, null)
 
         val settings = preferences.load()
         val customPrompt = preferences.loadLiveDescriptionPrompt()
@@ -156,11 +173,7 @@ class LiveVideoDescriptionService : Service() {
         }
         outputPlayer = player
 
-        val capture = ScreenFrameCapture(
-            context = this,
-            mediaProjection = projection,
-            logger = logger,
-        ) { jpeg ->
+        val dispatchFrame: (ByteArray) -> Unit = { jpeg ->
             val seq = frameDispatchSeq.incrementAndGet()
             val clientSnapshot = liveClient
             val trace = seq <= 10L || seq % 30L == 0L
@@ -203,7 +216,20 @@ class LiveVideoDescriptionService : Service() {
                 else -> Unit
             }
         }
-        frameCapture = capture
+        if (useCamera) {
+            cameraCapture = CameraFrameCapture(
+                context = this,
+                logger = logger,
+                onFrame = dispatchFrame,
+            )
+        } else {
+            frameCapture = ScreenFrameCapture(
+                context = this,
+                mediaProjection = requireNotNull(projection),
+                logger = logger,
+                onFrame = dispatchFrame,
+            )
+        }
         logger.log(
             2,
             TAG,
@@ -233,7 +259,9 @@ class LiveVideoDescriptionService : Service() {
                         logger.log(1, TAG, "FRAME_PIPELINE_CAPTURE_START_SKIP reason=service-stopping")
                         return
                     }
-                    runCatching { capture.start() }
+                    runCatching {
+                        if (useCamera) cameraCapture?.start() else frameCapture?.start()
+                    }
                         .onSuccess {
                             logger.log(
                                 2,
@@ -340,8 +368,11 @@ class LiveVideoDescriptionService : Service() {
         }
 
         stopMicCapture()
+        runCatching { cameraCapture?.close() }
+        cameraCapture = null
         runCatching { frameCapture?.close() }
         frameCapture = null
+        activeUseCamera = false
         runCatching { liveClient?.close() }
         liveClient = null
         runCatching { outputPlayer?.stop() }
@@ -386,9 +417,13 @@ class LiveVideoDescriptionService : Service() {
         if (running) updateNotification(status)
     }
 
-    private fun startForegroundNow(status: String, includeMic: Boolean = false) {
-        val baseTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+    private fun startForegroundNow(status: String, includeMic: Boolean = false, useCamera: Boolean = false) {
+        val visualType = if (useCamera && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        }
+        val baseTypes = visualType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         val serviceTypes = if (includeMic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             baseTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         } else {
@@ -529,6 +564,7 @@ class LiveVideoDescriptionService : Service() {
         const val ACTION_STOP = "com.oai.geminilivetranslate.action.STOP_LIVE_VIDEO_DESCRIPTION"
         const val EXTRA_PROJECTION_RESULT_CODE = "projectionResultCode"
         const val EXTRA_PROJECTION_DATA = "projectionData"
+        const val EXTRA_USE_CAMERA = "useCamera"
         private const val TAG = "LiveVideoDescription"
         private const val CHANNEL_ID = "gemini_live_screen_description"
         private const val NOTIFICATION_ID = 23038

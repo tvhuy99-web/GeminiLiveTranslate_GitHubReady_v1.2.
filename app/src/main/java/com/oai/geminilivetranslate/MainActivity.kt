@@ -160,6 +160,18 @@ class MainActivity : AppCompatActivity() {
 
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    private val liveCameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            val serviceIntent = Intent(this, LiveVideoDescriptionService::class.java).apply {
+                action = LiveVideoDescriptionService.ACTION_START
+                putExtra(LiveVideoDescriptionService.EXTRA_USE_CAMERA, true)
+            }
+            ContextCompat.startForegroundService(this, serviceIntent)
+        } else {
+            toast("Bạn chưa cấp quyền camera")
+        }
+    }
+
     private val projectionPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val projectionData = result.data
         logger.log(if (result.resultCode == Activity.RESULT_OK && projectionData != null) 2 else 1, "Permission", "Kết quả MediaProjection resultCode=${result.resultCode} hasData=${projectionData != null}")
@@ -745,7 +757,21 @@ class MainActivity : AppCompatActivity() {
                 return
             }
         }
-        logger.log(2, "UI", "Bắt đầu mô tả thời gian thực connectionMode=$connectionMode")
+        val useCamera = preferences.loadLiveCameraEnabled()
+        logger.log(2, "UI", "Bắt đầu mô tả thời gian thực connectionMode=$connectionMode useCamera=$useCamera")
+        if (useCamera) {
+            val hasCamera = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            if (hasCamera) {
+                val serviceIntent = Intent(this, LiveVideoDescriptionService::class.java).apply {
+                    action = LiveVideoDescriptionService.ACTION_START
+                    putExtra(LiveVideoDescriptionService.EXTRA_USE_CAMERA, true)
+                }
+                ContextCompat.startForegroundService(this, serviceIntent)
+            } else {
+                liveCameraPermission.launch(Manifest.permission.CAMERA)
+            }
+            return
+        }
         val manager = getSystemService(MediaProjectionManager::class.java)
         liveProjectionPermission.launch(manager.createScreenCaptureIntent())
     }

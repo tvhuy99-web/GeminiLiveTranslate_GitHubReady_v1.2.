@@ -2,4 +2,5 @@
     <external-files-path name="exports" path="." />
     <files-path name="internal" path="." />
     <cache-path name="diagnostic_cache" path="diagnostic-share/" />
+    <cache-path name="studio_audio" path="studio-audio/" />
 </paths>

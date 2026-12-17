@@ -51,6 +51,7 @@ class AiStudioWebSessionExecutor(
         val complete: Boolean = false,
         val phase: String = "",
         val error: String = "",
+        val sttWords: org.json.JSONArray? = null,
     )
 
     interface Events {
@@ -456,7 +457,7 @@ class AiStudioWebSessionExecutor(
 
     private fun trySttRunSubmit(requestSeq: Int, attempt: Int) {
         if (pending?.seq != requestSeq) return
-        if (attempt >= NATIVE_SUBMIT_MAX_RETRIES) { finish(requestSeq,Result(ok=false,error="STT_RUN_NO_CAPTURE")); return }
+        if (attempt >= NATIVE_SUBMIT_MAX_RETRIES + 2) { finish(requestSeq,Result(ok=false,error="STT_RUN_NO_CAPTURE")); return }
         val script="JSON.stringify(window.__AIS_STT_PAGE__&&window.__AIS_STT_PAGE__.runTarget?window.__AIS_STT_PAGE__.runTarget():({ok:false,error:'stt-run-target-not-installed'}))"
         webView.evaluateJavascript(script) { raw ->
             if (pending?.seq != requestSeq) return@evaluateJavascript
@@ -479,7 +480,12 @@ class AiStudioWebSessionExecutor(
             if (pending?.seq != requestSeq) return@evaluateJavascript
             val decoded=decodeEvalValue(raw); val obj=runCatching { JSONObject(decoded) }.getOrNull(); val text=obj?.optString("text").orEmpty(); val chars=text.length
             events?.onLog("R28_STT_RESULT_POLL", "attempt=$attempt chars=$chars source=${obj?.optString("source").orEmpty()} status=${obj?.optInt("status",-1)} responseChars=${obj?.optInt("responseChars",0)} terminal=${obj?.optBoolean("terminal",false)} elapsedMs=${obj?.optLong("elapsedMs",-1)}")
-            if (text.isNotBlank()) { recordProgress(requestSeq,chars,"stt-dom"); finish(requestSeq,Result(ok=true,status=obj?.optInt("status",200) ?: 200,modelText=text,complete=true,phase="stt-dom-result")); return@evaluateJavascript }
+            if (text.isNotBlank()) recordProgress(requestSeq, chars, "stt-dom")
+            if (obj?.optBoolean("ready") == true && text.isNotBlank()) {
+                finish(requestSeq, Result(ok = true, status = obj.optInt("status", 200),
+                    modelText = text, sttWords = obj.optJSONArray("words"), complete = true, phase = "stt-dom-result"))
+                return@evaluateJavascript
+            }
             main.postDelayed({pollSttResult(requestSeq,attempt+1)}, if(attempt<10) 900L else 1800L)
         }
     }
@@ -635,13 +641,14 @@ class AiStudioWebSessionExecutor(
             val responseChars = obj?.optInt("responseChars", 0) ?: 0
             events?.onLog("R38_STT_TIMEOUT_RESYNC", "seq=$requestSeq reason=$reason chars=${text.length} responseChars=$responseChars terminal=${obj?.optBoolean("terminal", false)}")
             recordProgress(requestSeq, maxOf(text.length, responseChars), "stt-timeout-resync")
-            if (text.isNotBlank()) {
+            if (text.isNotBlank() && obj?.optBoolean("ready") == true) {
                 finish(
                     requestSeq,
                     Result(
                         ok = true,
                         status = obj?.optInt("status", 200) ?: 200,
                         modelText = text,
+                        sttWords = obj.optJSONArray("words"),
                         complete = true,
                         phase = "stt-dom-resync-result",
                     ),
@@ -720,7 +727,9 @@ class AiStudioWebSessionExecutor(
             finish(requestSeq, result.copy(error = httpErrorName(result.status), complete = true))
             return
         }
-        if (sttModeModel != null && result.ok && result.complete && result.modelText.isBlank()) {
+        if (sttModeModel != null && result.ok) {
+            // The normalized preview is truncated. Wait for the dedicated STT result.
+            if (result.modelText.isNotBlank() || !result.complete) return
             events?.onLog("R28_STT_NETWORK_COMPLETE_EMPTY", "seq=$requestSeq status=${result.status} phase=${result.phase}; waiting for dedicated STT DOM result")
             return
         }

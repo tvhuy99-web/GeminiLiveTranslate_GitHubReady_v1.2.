@@ -1860,7 +1860,7 @@ class TranslationService : LifecycleService() {
                 stopTranslation("Chưa chọn tệp")
                 return@launch
             }
-            val workDir = File(cacheDir, "transcribe-$sessionId").apply { deleteRecursively(); mkdirs() }
+            val workDir = File(cacheDir, "studio-audio/transcribe-$sessionId").apply { deleteRecursively(); mkdirs() }
             val totalStartedAt = SystemClock.elapsedRealtime()
             try {
                 val name = selectedFileName ?: uri.lastPathSegment ?: "audio"
@@ -1873,9 +1873,22 @@ class TranslationService : LifecycleService() {
                 if (durationMs > MAX_TRANSCRIBE_FILE_DURATION_MS) error("Tệp dài quá 30 phút. Hãy cắt tệp ngắn hơn rồi thử lại")
 
                 val aiStudioMode = AiStudioLiveBackendPolicy.preferAiStudio(this@TranslationService)
-                if (aiStudioMode && durationMs <= 0L) error("Không đọc được thời lượng tệp")
+                val convert = video || durationMs <= 0L || sourceBytes <= 0L ||
+                    (!aiStudioMode && mimeType !in setOf("audio/wav", "audio/mpeg", "audio/flac")) ||
+                    (aiStudioMode && !mimeType.startsWith("audio/"))
+                val wav = if (convert) {
+                    updateState { it.copy(status = "Đang chuẩn bị âm thanh...", progressPercent = 0) }
+                    val audio = MediaConversion.forTranscription(this@TranslationService, uri, workDir, MAX_TRANSCRIBE_FILE_DURATION_MS)
+                    val audioMs = mediaDurationMs(Uri.fromFile(audio))
+                    check(audioMs > 0L) { "Không đọc được thời lượng âm thanh" }
+                    check(audioMs <= MAX_TRANSCRIBE_FILE_DURATION_MS) { "Tệp dài quá 30 phút" }
+                    audio
+                } else null
                 val result: GeminiFileTranscribeClient.Result = if (aiStudioMode) {
                     logger.log(2, "BackendRoute", "FILE_TRANSCRIBE backend=aistudio-file model=${AppPreferences.TRANSCRIBE_FILE_MODEL} live=false")
+                    val upload = if (wav == null) uri else androidx.core.content.FileProvider.getUriForFile(
+                        this@TranslationService, "$packageName.files", wav,
+                    )
                     val c = AiStudioFileTranscribeClient(
                         context = this@TranslationService,
                         logger = logger,
@@ -1885,9 +1898,9 @@ class TranslationService : LifecycleService() {
                     try {
                         c.transcribe(
                             resolver = contentResolver,
-                            uri = uri,
-                            displayName = name,
-                            mimeType = mimeType,
+                            uri = upload,
+                            displayName = wav?.name ?: name,
+                            mimeType = if (wav != null) "audio/wav" else mimeType,
                             speakerDiarization = speakerDiarization,
                         ) { status, percent ->
                             updateState { it.copy(status = status, progressPercent = percent.coerceIn(0, 98)) }
@@ -1896,15 +1909,7 @@ class TranslationService : LifecycleService() {
                         c.close()
                         if (aiStudioFileTranscribeClient === c) aiStudioFileTranscribeClient = null
                     }
-                } else if (video || durationMs <= 0L || sourceBytes <= 0L ||
-                    mimeType !in setOf("audio/wav", "audio/mpeg", "audio/flac")) {
-                    updateState { it.copy(status = "Đang chuẩn bị âm thanh...", progressPercent = 0) }
-                    val wav = MediaConversion.forTranscription(
-                        this@TranslationService, uri, workDir, MAX_TRANSCRIBE_FILE_DURATION_MS,
-                    )
-                    val audioMs = mediaDurationMs(Uri.fromFile(wav))
-                    check(audioMs > 0L) { "Không đọc được thời lượng âm thanh" }
-                    check(audioMs <= MAX_TRANSCRIBE_FILE_DURATION_MS) { "Tệp dài quá 30 phút" }
+                } else if (wav != null) {
                     runWithGeminiKeyFailover("chép lời tệp") { candidateKey, keyIndex, keyCount ->
                         val c = GeminiFileTranscribeClient(candidateKey, logger)
                         try {

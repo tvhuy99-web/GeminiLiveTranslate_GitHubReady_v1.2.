@@ -135,7 +135,7 @@ class DubExportService : Service() {
 
     private suspend fun waitForTtsReady(): Boolean {
         val deferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
-        ttsEngine.initialize { ok, _ ->
+        ttsEngine.initialize { ok ->
             if (!deferred.isCompleted) deferred.complete(ok)
         }
         return kotlinx.coroutines.withTimeoutOrNull(15_000L) { deferred.await() } == true

@@ -150,12 +150,12 @@ class LiveVideoDescriptionService : Service() {
 
         val settings = preferences.load()
         val customPrompt = preferences.loadLiveDescriptionPrompt()
+            .trim()
+            .takeIf(String::isNotBlank)
         val selectedModel = preferences.loadScreenDescriptionLiveModel()
         val activeModel = AppPreferences.resolveActiveScreenDescriptionLiveModel(selectedModel)
         // Strict no-fallback policy: always run the exact selected model and report errors directly.
         logger.log(2, TAG, "MODEL_SELECTED model=$activeModel modelFallback=false")
-            .trim()
-            .takeIf(String::isNotBlank)
         val player = StreamingPcmPlayer(
             sampleRate = 24_000,
             bufferBytes = settings.translatedBufferBytes,

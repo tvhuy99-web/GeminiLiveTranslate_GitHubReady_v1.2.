@@ -190,7 +190,7 @@ class CameraFrameCapture(
         }
     }
 
-    private fun chooseSize(sizes: Array<Size>): Size {
+    private fun chooseSize(sizes: Array<out Size>): Size {
         if (sizes.isEmpty()) return Size(640, 480)
         // Prefer high-detail 1280px on the longest edge so small text and signs stay sharp.
         val target = 1280

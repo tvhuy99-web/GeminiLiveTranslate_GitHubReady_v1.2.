@@ -25,6 +25,7 @@ internal class ScreenDescriptionLiveClient(
     private val voiceLanguage: String = "en-US",
     private val proactiveVideo: Boolean = true,
     private val model: String = GeminiScreenDescriptionLiveClient.MODEL,
+    private val micEnabled: Boolean = false,
 ) {
     interface Listener {
         fun onSetupComplete()
@@ -66,7 +67,7 @@ internal class ScreenDescriptionLiveClient(
             2,
             TAG,
             "ROUTE connectionMode=$connectionMode backend=$backendName model=$model " +
-                "micInput=false apiFallback=false",
+                "micInput=$micEnabled apiFallback=false",
         )
         if (connectionMode == AiConnectionModeStore.MODE_AI_STUDIO) connectAiStudio() else connectApi()
     }

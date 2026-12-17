@@ -7,6 +7,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
@@ -72,6 +73,8 @@ internal class GeminiLiveDuplexScreenClient(
     private val keepaliveChunks = AtomicLong(0L)
     private val lastFrameSentAtMs = AtomicLong(0L)
     private val lastAudioSentAtMs = AtomicLong(0L)
+    private val firstMessageLogged = AtomicBoolean(false)
+    private val unknownEventLogs = AtomicLong(0L)
     private val activeWebSocket = AtomicReference<WebSocket?>(null)
     private val interactionIdRef = AtomicReference<String?>(null)
     private val latestPendingFrame = AtomicReference<ByteArray?>(null)
@@ -147,6 +150,8 @@ internal class GeminiLiveDuplexScreenClient(
     private fun openSocket(resumeInteractionId: String?, reason: String) {
         if (explicitlyClosed.get()) return
         val generation = generationSeq.incrementAndGet()
+        firstMessageLogged.set(false)
+        unknownEventLogs.set(0L)
         val request = Request.Builder()
             .url(ENDPOINT_URL)
             .header("x-goog-api-key", apiKey)
@@ -182,23 +187,38 @@ internal class GeminiLiveDuplexScreenClient(
                             .put("id", resumeInteractionId)
                             .toString()
                     }
-                    if (!webSocket.send(payload)) {
+                    val sent = webSocket.send(payload)
+                    logger.log(
+                        2,
+                        TAG,
+                        "DUPLEX_WS_OPEN generation=$generation http=${response.code} " +
+                            "action=${if (resumeInteractionId.isNullOrBlank()) "interaction.create" else "interaction.connect"} " +
+                            "sent=$sent payloadBytes=${payload.length}",
+                    )
+                    if (!sent) {
                         deliverError(IllegalStateException("Không gửi được yêu cầu khởi tạo Duplex 1"))
                     }
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     if (explicitlyClosed.get() || generation != generationSeq.get()) return
-                    handleServerEvent(text)
+                    handleServerEvent(text, isBinary = false)
+                }
+
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    if (explicitlyClosed.get() || generation != generationSeq.get()) return
+                    handleServerEvent(bytes.utf8(), isBinary = true)
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                     if (generation != generationSeq.get()) return
+                    logger.log(2, TAG, "DUPLEX_WS_CLOSING generation=$generation code=$code reason=${reason.ifBlank { "none" }}")
                     webSocket.close(code, reason)
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     if (generation != generationSeq.get()) return
+                    logger.log(2, TAG, "DUPLEX_WS_CLOSED generation=$generation code=$code reason=${reason.ifBlank { "closed" }}")
                     handleDisconnect(code, reason.ifBlank { "closed" })
                 }
 
@@ -214,9 +234,39 @@ internal class GeminiLiveDuplexScreenClient(
         activeWebSocket.set(ws)
     }
 
-    private fun handleServerEvent(raw: String) {
-        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return
-        when (json.optString("event_type")) {
+    private fun handleServerEvent(raw: String, isBinary: Boolean = false) {
+        val json = runCatching { JSONObject(raw) }.getOrElse { err ->
+            logger.log(
+                1,
+                TAG,
+                "DUPLEX_INVALID_JSON isBinary=$isBinary bytes=${raw.length} preview=${raw.take(240)}",
+                err,
+            )
+            return
+        }
+        val eventType = json.optString("event_type")
+        if (firstMessageLogged.compareAndSet(false, true)) {
+            val keys = buildList {
+                val it = json.keys()
+                while (it.hasNext()) add(it.next())
+            }.joinToString(",")
+            logger.log(
+                2,
+                TAG,
+                "DUPLEX_FIRST_EVENT isBinary=$isBinary eventType=${eventType.ifBlank { "<missing>" }} keys=[$keys]",
+            )
+        }
+        if (eventType.isBlank() && json.has("error")) {
+            val errObj = json.optJSONObject("error")
+            val code = errObj?.optString("code").orEmpty()
+            val message = errObj?.optString("message").orEmpty()
+                .ifBlank { json.optString("error").ifBlank { raw.take(240) } }
+            stopLoops()
+            logger.log(0, TAG, "DUPLEX_ERROR_NO_EVENT_TYPE code=$code message=$message")
+            deliverError(IllegalStateException(if (code.isNotBlank()) "$code: $message" else message))
+            return
+        }
+        when (eventType) {
             "interaction.created" -> {
                 val id = json.optString("interaction_id").takeIf(String::isNotBlank)
                 if (id != null) interactionIdRef.set(id)
@@ -307,7 +357,21 @@ internal class GeminiLiveDuplexScreenClient(
                 deliverError(IllegalStateException(if (code.isNotBlank()) "$code: $message" else message))
             }
 
-            else -> Unit // Safely ignore non-model step.* or informational events per official docs.
+            else -> {
+                val logged = unknownEventLogs.incrementAndGet()
+                if (logged <= 10L) {
+                    val keys = buildList {
+                        val it = json.keys()
+                        while (it.hasNext()) add(it.next())
+                    }.joinToString(",")
+                    logger.log(
+                        2,
+                        TAG,
+                        "DUPLEX_UNHANDLED_EVENT n=$logged isBinary=$isBinary " +
+                            "eventType=${eventType.ifBlank { "<missing>" }} keys=[$keys]",
+                    )
+                }
+            }
         }
     }
 

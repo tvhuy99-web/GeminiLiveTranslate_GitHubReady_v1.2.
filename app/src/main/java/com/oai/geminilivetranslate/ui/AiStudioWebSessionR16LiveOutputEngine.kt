@@ -34,7 +34,7 @@ object AiStudioWebSessionR16LiveOutputEngine {
     try{const u=new URL(String(raw||''),location.href);return {host:String(u.host||''),path:String(u.pathname||'').slice(0,500)};}
     catch(_){return {host:'',path:''};}
   }
-  function isBidi(raw){const u=safeUrl(raw);return /webchannel/i.test(u.host)&&/\/v1\/bidiGenerateContent/i.test(u.path);}
+  function isBidi(raw){const u=safeUrl(raw);return /webchannel/i.test(u.host)&&/\/v1\/(?:bidiGenerateContent|createInteractionBidiStream)/i.test(u.path);}
   function validBase64(v){
     const s=String(v||'');
     return s.length>=4&&s.length<=300000&&s.length%4===0&&/^[A-Za-z0-9+/]+={0,2}$/.test(s);
@@ -175,8 +175,21 @@ object AiStudioWebSessionR16LiveOutputEngine {
   function handleKnownObject(obj){
     if(!obj||typeof obj!=='object'||Array.isArray(obj))return;
     try{
-      if(Object.prototype.hasOwnProperty.call(obj,'setupComplete')||Object.prototype.hasOwnProperty.call(obj,'setup_complete')){
+      const et=typeof obj.event_type==='string'?obj.event_type:'';
+      if(et==='interaction.created'||et==='interaction.connected'||Object.prototype.hasOwnProperty.call(obj,'setupComplete')||Object.prototype.hasOwnProperty.call(obj,'setup_complete')){
         state.setupCompleteEvents++;bridgeSignal('setupComplete','true');notifyDirectSetupComplete();
+      }
+      if(et==='output.audio.append'&&typeof obj.data==='string'&&obj.data){
+        bridgeAudio('audio/pcm;rate=24000',obj.data,['interaction','output.audio.append']);
+      }
+      if(et==='output.transcript.delta'&&obj.transcription_type!=='interim'&&typeof obj.text==='string'&&obj.text){
+        bridgeText(obj.source==='user'?'inputTranscription':'outputTranscription',obj.text);
+      }
+      if(et==='interaction.status_update'&&obj.status==='idle'){
+        state.turnCompleteEvents++;bridgeSignal('turnComplete','true');notifyDirectTurnComplete();
+      }
+      if(et==='interaction.requires_reconnection'){
+        state.goAwayEvents++;bridgeSignal('goAway','present');
       }
       const sc=obj.serverContent||obj.server_content;
       if(sc&&typeof sc==='object'&&!Array.isArray(sc)){
@@ -299,6 +312,53 @@ object AiStudioWebSessionR16LiveOutputEngine {
       X.prototype.__aisR16Wrapped=true;diag('HOOK',{target:'XMLHttpRequest-response'});
     }
   }catch(e){diag('HOOK_ERROR',{target:'XMLHttpRequest-response',name:String(e&&e.name||'Error')});}
+
+  try{
+    const nativeFetch=window.fetch;
+    if(typeof nativeFetch==='function'&&!nativeFetch.__aisR16Wrapped){
+      const wrappedFetch=function(input,init){
+        let rawUrl='';
+        try{rawUrl=typeof input==='string'?input:(input&&typeof input.url==='string'?input.url:'');}catch(_){}
+        const promise=nativeFetch.apply(this,arguments);
+        if(isBidi(rawUrl)&&promise&&typeof promise.then==='function'){
+          state.bidiResponses++;
+          const meta={raw:rawUrl,readChars:0,buffer:''};
+          promise.then(function(res){
+            try{
+              if(!res||typeof res.clone!=='function')return;
+              const cloned=res.clone();
+              if(cloned.body&&typeof cloned.body.getReader==='function'){
+                const reader=cloned.body.getReader();
+                const decoder=typeof TextDecoder==='function'?new TextDecoder('utf-8'):null;
+                let acc='';
+                function pump(){
+                  reader.read().then(function(step){
+                    try{
+                      if(step&&step.value){
+                        acc+=decoder?decoder.decode(step.value,{stream:!step.done}):String.fromCharCode.apply(null,Array.from(step.value));
+                        consume(meta,acc,!!step.done);
+                      }else if(step&&step.done){
+                        if(decoder)acc+=decoder.decode();
+                        consume(meta,acc,true);
+                      }
+                      if(step&&!step.done)pump();
+                    }catch(_){}
+                  }).catch(function(){});
+                }
+                pump();
+              }else if(typeof cloned.text==='function'){
+                cloned.text().then(function(txt){consume(meta,txt,true);}).catch(function(){});
+              }
+            }catch(_){}
+          }).catch(function(){});
+        }
+        return promise;
+      };
+      wrappedFetch.__aisR16Wrapped=true;
+      window.fetch=wrappedFetch;
+      diag('HOOK',{target:'fetch-response'});
+    }
+  }catch(e){diag('HOOK_ERROR',{target:'fetch-response',name:String(e&&e.name||'Error')});}
 
   window.__AIS_LIVE_OUTPUT_ENGINE__={version:VERSION,describe:describe,reset:reset};
   diag('ENGINE_INSTALLED',{version:VERSION,host:safeUrl(location.href).host});

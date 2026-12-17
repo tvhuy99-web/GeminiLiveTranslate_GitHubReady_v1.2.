@@ -243,16 +243,34 @@ object AiStudioWebSessionR18LanguageGuard {
       if(p.send&&p.send.__aisR183LanguageGuard){state.guardInstalled=true;return true;}
       const nativeOpen=p.open,currentSend=p.send;
       p.open=function(method,url){try{this.__aisR183Url=String(url||'');}catch(_){}return nativeOpen.apply(this,arguments);};
+      const isBidiUrl=function(u){const s=String(u||'');return s.indexOf('/v1/bidiGenerateContent')>=0||s.indexOf('/v1/createInteractionBidiStream')>=0;};
       const wrappedSend=function(body){
         let next=body;
         try{
-          if(String(this.__aisR183Url||'').indexOf('/v1/bidiGenerateContent')>=0){
+          if(isBidiUrl(this.__aisR183Url)){
             state.bidiRequests++;next=rewriteBody(body);
           }
         }catch(_){}
         return currentSend.call(this,next);
       };
-      wrappedSend.__aisR183LanguageGuard=true;p.send=wrappedSend;state.guardInstalled=true;
+      wrappedSend.__aisR183LanguageGuard=true;p.send=wrappedSend;
+      const nf=window.fetch;
+      if(typeof nf==='function'&&!nf.__aisR183LanguageGuard){
+        const wf=function(input,init){
+          let nextInit=init;
+          try{
+            const rawUrl=typeof input==='string'?input:(input&&typeof input.url==='string'?input.url:'');
+            if(isBidiUrl(rawUrl)&&init&&init.body!=null){
+              state.bidiRequests++;
+              const nb=rewriteBody(init.body);
+              if(nb!==init.body)nextInit=Object.assign({},init,{body:nb});
+            }
+          }catch(_){}
+          return nf.call(this,input,nextInit);
+        };
+        wf.__aisR183LanguageGuard=true;window.fetch=wf;
+      }
+      state.guardInstalled=true;
       bridge('HOOK',{target:'bidi-translate-language-setup'});return true;
     }catch(e){bridge('HOOK_ERROR',{name:String(e&&e.name||'Error')});return false;}
   }

@@ -6,8 +6,11 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
+import android.widget.FrameLayout
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -19,6 +22,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.oai.geminilivetranslate.GeminiTranslateApp
 import com.oai.geminilivetranslate.core.SessionLogger
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -78,7 +82,11 @@ internal class AiStudioWaaWebViewHost(
     private val signLock = Any()
 
     @Volatile private var webView: WebView? = null
+    @Volatile private var hostContainer: FrameLayout? = null
+    @Volatile private var attachedToWindow: Boolean = false
     @Volatile private var userAgent: String = ""
+    private val generate204Count = AtomicInteger(0)
+    @Volatile private var lastGenerate204AtMs: Long = 0L
     @Volatile private var sniffedMakerSuiteKey: String = cachedMakerSuiteKey
     @Volatile private var sniffedMakerSuiteHost: String = if (cachedMakerSuiteKey.isNotEmpty()) "cache" else ""
     @Volatile private var sniffedWaaKey: String = cachedWaaKey
@@ -220,114 +228,42 @@ internal class AiStudioWaaWebViewHost(
         timeoutMs: Long = 20_000L,
     ) {
         val startedAt = SystemClock.elapsedRealtime()
-        if (vmReady.get()) {
-            logger.log(2, TAG, "WAA_INIT_COMPLETE source=page_native_already_ready ms=0")
-            return
-        }
         logger.log(
             2,
             TAG,
-            "WAA_INIT_START waaApiKey=${AiStudioSessionAuthProvider.maskKey(authSnapshot.waaApiKey)} timeoutMs=$timeoutMs",
+            "WAA_INIT_START mode=page_native_only attached=$attachedToWindow alreadyReady=${vmReady.get()} " +
+                "gen204=${generate204Count.get()} timeoutMs=$timeoutMs",
         )
-
-        // Step 1: POST Waa/Create via Chromium fetch (same TLS/cookies/headers as WebChannel & BotGuard)
-        val reqKey = sniffedWaaRequestKey.ifBlank { WAA_REQUEST_KEY }
-        val createBody = JSONArray().put(reqKey).toString()
-        val createHeaders = linkedMapOf(
-            "Content-Type" to "application/json+protobuf",
-            "X-Goog-Api-Key" to authSnapshot.waaApiKey,
-            "X-Goog-AuthUser" to authSnapshot.authUser,
-            "X-User-Agent" to "grpc-web-javascript/0.1",
-            "Authorization" to authSnapshot.freshAuthorizationHeader(),
-        )
-        logger.log(2, TAG, "WAA_CREATE_TX via=chromium_fetch reqKey=$reqKey sniffed=${sniffedWaaRequestKey.isNotBlank()}")
-        val createResp = wcFetchText(
-            method = "POST",
-            url = WAA_CREATE_URL,
-            headers = createHeaders,
-            body = createBody,
-            timeoutMs = timeoutMs.coerceAtMost(20_000L),
-        )
-        val createMs = SystemClock.elapsedRealtime() - startedAt
-        logger.log(2, TAG, "WAA_CREATE_RX via=chromium_fetch status=${createResp.status} ms=$createMs bodyLen=${createResp.body.length}")
-        if (createResp.status !in 200..299) {
-            throw IOException("WAA_CREATE_HTTP_${createResp.status}: ${createResp.body.take(260)}")
-        }
-        val rawCreateResp = createResp.body
-
-        // Step 2: Decode +97 obfuscated challenge
-        val challenge = decodeWaaChallenge(rawCreateResp)
-        logger.log(
-            2,
-            TAG,
-            "WAA_CHALLENGE_DECODED shape=[${challenge.slotShape}] hash=${challenge.interpreterHash.take(16)} " +
-                "global=${challenge.globalName} progLen=${challenge.program.length} " +
-                "inlineJsLen=${challenge.interpreterJs.length} url=${challenge.interpreterUrl}",
-        )
-        if (challenge.program.isBlank() || challenge.globalName.isBlank()) {
-            throw IllegalStateException(
-                "WAA_CHALLENGE_INCOMPLETE global=${challenge.globalName} progLen=${challenge.program.length}",
-            )
-        }
-
-        // Step 3: Download BotGuard interpreter JS via OkHttp (bypasses Trusted Types completely)
-        val interpreterSource = if (challenge.interpreterJs.isNotBlank()) {
-            challenge.interpreterJs
-        } else {
-            if (challenge.interpreterUrl.isBlank()) {
-                throw IllegalStateException("WAA_MISSING_INTERPRETER_URL")
-            }
-            val dlStart = SystemClock.elapsedRealtime()
-            val bgReq = Request.Builder()
-                .url(challenge.interpreterUrl)
-                .get()
-                .header("Referer", AiStudioSessionAuthProvider.REFERER)
-                .header("User-Agent", authSnapshot.userAgent)
-                .build()
-            httpClient.newCall(bgReq).execute().use { resp ->
-                val js = resp.body?.string().orEmpty()
-                val dlMs = SystemClock.elapsedRealtime() - dlStart
-                logger.log(2, TAG, "WAA_BG_DOWNLOAD_RX status=${resp.code} ms=$dlMs bytes=${js.length}")
-                if (!resp.isSuccessful || js.isBlank()) {
-                    throw IOException("WAA_BG_DOWNLOAD_HTTP_${resp.code} len=${js.length}")
-                }
-                js
+        if (!vmReady.get()) {
+            val finished = vmReadyLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            val elapsed = SystemClock.elapsedRealtime() - startedAt
+            val err = vmErrorRef.get()
+            if (!finished || !vmReady.get() || err != null) {
+                val msg = err ?: "WAA_PAGE_NATIVE_VM_TIMEOUT_${elapsed}ms"
+                logger.log(0, TAG, "WAA_INIT_FAILED mode=page_native_only ms=$elapsed gen204=${generate204Count.get()} reason=$msg")
+                throw IllegalStateException(msg)
             }
         }
-
-        // Step 4: Evaluate interpreter JS directly in WebView V8 main world (immune to CSP/Trusted Types),
-        // then boot vm.a(program, ...)
-        val evalLatch = CountDownLatch(1)
+        // Allow the page's official WAA /generate_204 beacons and persistent state to settle
+        val settleStart = SystemClock.elapsedRealtime()
+        val maxSettleMs = 2_500L
+        while (!closed.get() && (SystemClock.elapsedRealtime() - settleStart) < maxSettleMs) {
+            val count = generate204Count.get()
+            val last = lastGenerate204AtMs
+            val sinceLast = if (last > 0L) SystemClock.elapsedRealtime() - last else Long.MAX_VALUE
+            if (count > 0 && sinceLast >= 800L) break
+            Thread.sleep(150L)
+        }
         main.post {
-            val wv = webView
-            if (wv == null || closed.get()) {
-                vmErrorRef.set("WEBVIEW_CLOSED_BEFORE_BG_EVAL")
-                evalLatch.countDown()
-                vmReadyLatch.countDown()
-            } else {
-                wv.evaluateJavascript(interpreterSource) {
-                    evalLatch.countDown()
-                    val bootJs = "window.__AIS_WAA__ && window.__AIS_WAA__.bootProgram(" +
-                        "${JSONObject.quote(challenge.globalName)}, " +
-                        "${JSONObject.quote(challenge.program)}, " +
-                        "${JSONObject.quote(challenge.interpreterHash)});"
-                    wv.evaluateJavascript(bootJs, null)
-                }
-            }
+            val wv = webView ?: return@post
+            wv.evaluateJavascript("window.__AIS_WAA__ && window.__AIS_WAA__.reportEnv();", null)
         }
-
-        val evalDone = evalLatch.await(10_000L, TimeUnit.MILLISECONDS)
-        logger.log(2, TAG, "WAA_BG_EVAL_DONE ok=$evalDone ms=${SystemClock.elapsedRealtime() - startedAt}")
-
-        val finished = vmReadyLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
-        val elapsed = SystemClock.elapsedRealtime() - startedAt
-        val err = vmErrorRef.get()
-        if (!finished || !vmReady.get() || err != null) {
-            val msg = err ?: "WAA_VM_INIT_TIMEOUT_${elapsed}ms"
-            logger.log(0, TAG, "WAA_INIT_FAILED ms=$elapsed reason=$msg")
-            throw IllegalStateException(msg)
-        }
-        logger.log(2, TAG, "WAA_INIT_COMPLETE ms=$elapsed")
+        logger.log(
+            2,
+            TAG,
+            "WAA_INIT_COMPLETE mode=page_native_only ms=${SystemClock.elapsedRealtime() - startedAt} " +
+                "settleMs=${SystemClock.elapsedRealtime() - settleStart} gen204=${generate204Count.get()} attached=$attachedToWindow",
+        )
     }
 
     /**
@@ -489,6 +425,12 @@ internal class AiStudioWaaWebViewHost(
         pageLoadedLatch.countDown()
         vmReadyLatch.countDown()
         main.post {
+            val container = hostContainer
+            hostContainer = null
+            attachedToWindow = false
+            if (container != null) {
+                runCatching { (container.parent as? ViewGroup)?.removeView(container) }
+            }
             val wv = webView
             webView = null
             if (wv != null) {
@@ -578,7 +520,8 @@ internal class AiStudioWaaWebViewHost(
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun createWebViewOnMain() {
-        val wv = WebView(appContext)
+        val activity = GeminiTranslateApp.currentActivity()?.takeIf { !it.isFinishing && !it.isDestroyed }
+        val wv = WebView(activity ?: appContext)
         wv.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -597,14 +540,42 @@ internal class AiStudioWaaWebViewHost(
             setAcceptThirdPartyCookies(wv, true)
         }
         runCatching {
-            val dm = appContext.resources.displayMetrics
+            val root = activity?.findViewById<ViewGroup>(android.R.id.content)
+            val dm = (activity ?: appContext).resources.displayMetrics
             val w = dm.widthPixels.coerceAtLeast(1080)
             val h = dm.heightPixels.coerceAtLeast(1920)
-            wv.measure(
-                View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY),
-            )
-            wv.layout(0, 0, w, h)
+            if (activity != null && root != null) {
+                val container = FrameLayout(activity).apply {
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    isClickable = false
+                    alpha = 0f
+                }
+                container.addView(
+                    wv,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        h,
+                        Gravity.BOTTOM,
+                    ),
+                )
+                root.addView(
+                    container,
+                    ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h),
+                )
+                container.translationY = (h * 2).toFloat()
+                hostContainer = container
+                attachedToWindow = true
+            } else {
+                wv.measure(
+                    View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY),
+                )
+                wv.layout(0, 0, w, h)
+                attachedToWindow = false
+            }
+            logger.log(2, TAG, "HOST_WINDOW_ATTACH attached=$attachedToWindow hasActivity=${activity != null} size=${w}x$h")
         }
         userAgent = wv.settings.userAgentString.orEmpty()
 
@@ -648,6 +619,16 @@ internal class AiStudioWaaWebViewHost(
             ): WebResourceResponse? {
                 val uri = request.url
                 val host = uri?.host?.lowercase().orEmpty()
+                val reqPath = uri?.path.orEmpty()
+                if (reqPath.contains("generate_204")) {
+                    val c = generate204Count.incrementAndGet()
+                    lastGenerate204AtMs = SystemClock.elapsedRealtime()
+                    if (c <= 6) {
+                        logger.log(2, TAG, "WAA_GENERATE_204_SEEN count=$c host=$host path=${reqPath.take(80)}")
+                    }
+                } else if (reqPath.startsWith("/js/bg/")) {
+                    logger.log(2, TAG, "WAA_BG_SCRIPT_SEEN host=$host path=${reqPath.take(100)}")
+                }
                 if (host.endsWith("clients6.google.com") || host.endsWith("googleapis.com")) {
                     seenClients6Hosts.add(host)
                     var apiKey = runCatching { uri?.getQueryParameter("key") }.getOrNull().orEmpty().trim()
@@ -865,11 +846,20 @@ internal class AiStudioWaaWebViewHost(
                     logger.log(
                         2,
                         TAG,
-                        "WAA_WEBVIEW_ENV inner=${payload.optInt("innerW")}x${payload.optInt("innerH")} " +
+                        "WAA_WEBVIEW_ENV vis=${payload.optString("vis")} hidden=${payload.optBoolean("hidden", true)} " +
+                            "inner=${payload.optInt("innerW")}x${payload.optInt("innerH")} " +
                             "outer=${payload.optInt("outerW")}x${payload.optInt("outerH")} " +
                             "dpr=${payload.optDouble("dpr", 0.0)} iframes=${payload.optInt("iframes")} " +
                             "iframeInfo=[${payload.optString("iframeInfo").take(220)}] " +
                             "hasBotguard=${payload.optBoolean("hasBotguard", false)}",
+                    )
+                }
+
+                "WAA_PAGE_BG_A_CALLED" -> {
+                    logger.log(
+                        2,
+                        TAG,
+                        "WAA_PAGE_BG_A_CALLED where=${payload.optString("where")} progLen=${payload.optInt("progLen")} args=${payload.optInt("argCount")}",
                     )
                 }
 
@@ -1270,52 +1260,111 @@ internal class AiStudioWaaWebViewHost(
     }
   }
 
+  function reportEnv(){
+    try{
+      const ifrList=(document&&document.querySelectorAll)?Array.from(document.querySelectorAll('iframe')):[];
+      const ifrInfo=ifrList.slice(0,3).map(function(f){
+        let bg=false;
+        try{bg=!!(f.contentWindow&&f.contentWindow.botguard&&typeof f.contentWindow.botguard.a==='function');}catch(_){}
+        return (f.src||'about:blank').slice(0,60)+'(bg='+bg+')';
+      }).join(';');
+      emit('WAA_WEBVIEW_ENV',{
+        vis:String(document&&document.visibilityState||''),
+        hidden:!!(document&&document.hidden),
+        innerW:window.innerWidth||0,
+        innerH:window.innerHeight||0,
+        outerW:window.outerWidth||0,
+        outerH:window.outerHeight||0,
+        dpr:window.devicePixelRatio||0,
+        iframes:ifrList.length,
+        iframeInfo:ifrInfo,
+        hasBotguard:!!(window.botguard&&typeof window.botguard.a==='function')
+      });
+    }catch(_){}
+  }
+
   (function hookBotGuard(){
-    let currentBg=window.botguard;
-    function wrapBg(obj){
-      if(!obj||typeof obj!=='object'||obj.__aisWrapped)return obj;
-      if(typeof obj.a==='function'){
-        const origA=obj.a;
-        obj.a=function(){
-          try{
-            if(typeof arguments[1]==='function'&&!state.vmReady){
-              const origCb=arguments[1];
-              const progLen=typeof arguments[0]==='string'?arguments[0].length:0;
-              const t0=Date.now();
-              arguments[1]=function(aFn){
-                try{
-                  if(typeof aFn==='function'&&!state.vmReady){
-                    state.asyncSnapshotFn=aFn;
-                    state.vmHash='page_native';
-                    state.vmGlobalName='botguard';
-                    state.vmReady=true;
-                    emit('WAA_VM_READY',{
-                      source:'page_native',
-                      hash:'page_native',
-                      globalName:'botguard',
-                      programLen:progLen,
-                      ms:Date.now()-t0
-                    });
-                  }
-                }catch(_){}
-                return origCb.apply(this,arguments);
-              };
-            }
-          }catch(_){}
-          return origA.apply(this,arguments);
-        };
-        try{obj.__aisWrapped=true;}catch(_){}
+    function wrapFnA(origA,where){
+      if(typeof origA!=='function'||origA.__aisWrappedFn)return origA;
+      const wrapped=function(){
+        try{
+          const progLen=typeof arguments[0]==='string'?arguments[0].length:0;
+          emit('WAA_PAGE_BG_A_CALLED',{where:where,progLen:progLen,argCount:arguments.length});
+          if(typeof arguments[1]==='function'&&!state.vmReady){
+            const origCb=arguments[1];
+            const t0=Date.now();
+            arguments[1]=function(aFn){
+              try{
+                if(typeof aFn==='function'&&!state.vmReady){
+                  state.asyncSnapshotFn=aFn;
+                  state.vmHash='page_native';
+                  state.vmGlobalName='botguard';
+                  state.vmReady=true;
+                  emit('WAA_VM_READY',{
+                    source:'page_native',
+                    hash:'page_native',
+                    globalName:'botguard',
+                    programLen:progLen,
+                    ms:Date.now()-t0
+                  });
+                }
+              }catch(_){}
+              return origCb.apply(this,arguments);
+            };
+          }
+        }catch(_){}
+        return origA.apply(this,arguments);
+      };
+      try{wrapped.__aisWrappedFn=true;}catch(_){}
+      return wrapped;
+    }
+
+    function wrapBgObj(obj,where){
+      if(!obj||typeof obj!=='object'||obj.__aisWrappedObj)return obj;
+      try{obj.__aisWrappedObj=true;}catch(_){}
+      let curA=(typeof obj.a==='function')?wrapFnA(obj.a,where):obj.a;
+      try{
+        Object.defineProperty(obj,'a',{
+          configurable:true,
+          enumerable:true,
+          get:function(){return curA;},
+          set:function(v){curA=(typeof v==='function')?wrapFnA(v,where):v;}
+        });
+      }catch(_){
+        if(typeof obj.a==='function')obj.a=wrapFnA(obj.a,where);
       }
       return obj;
     }
-    if(currentBg)currentBg=wrapBg(currentBg);
+
+    function installOnWin(win,where){
+      if(!win||win.__aisBgHooked)return;
+      try{win.__aisBgHooked=true;}catch(_){}
+      let currentBg=win.botguard;
+      if(currentBg)currentBg=wrapBgObj(currentBg,where);
+      try{
+        Object.defineProperty(win,'botguard',{
+          configurable:true,
+          enumerable:true,
+          get:function(){return currentBg;},
+          set:function(v){currentBg=wrapBgObj(v,where);}
+        });
+      }catch(_){}
+    }
+
+    installOnWin(window,'main');
+
+    // Also hook same-origin iframes (e.g. bscframe) if BotGuard initializes there
     try{
-      Object.defineProperty(window,'botguard',{
-        configurable:true,
-        enumerable:true,
-        get:function(){return currentBg;},
-        set:function(v){currentBg=wrapBg(v);}
-      });
+      const origCreate=document.createElement;
+      document.createElement=function(tag){
+        const el=origCreate.apply(this,arguments);
+        if(String(tag||'').toLowerCase()==='iframe'){
+          el.addEventListener('load',function(){
+            try{if(el.contentWindow)installOnWin(el.contentWindow,'iframe');}catch(_){}
+          });
+        }
+        return el;
+      };
     }catch(_){}
   })();
 
@@ -1428,6 +1477,7 @@ internal class AiStudioWaaWebViewHost(
   window.__AIS_WAA__={
     installed:true,
     bootProgram:bootProgram,
+    reportEnv:reportEnv,
     sign:sign,
     wcFetchText:wcFetchText,
     wcOpenBackchannel:wcOpenBackchannel,

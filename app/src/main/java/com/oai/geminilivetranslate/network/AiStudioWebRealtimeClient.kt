@@ -69,10 +69,28 @@ internal class AiStudioWebRealtimeClient(
     }
 
     private val modelId: String = when (profile) {
-        AiStudioBidiJspbCodec.LiveProfile.SCREEN_DESCRIPTION ->
-            screenDescriptionModel.trim().ifBlank { AiStudioBidiJspbCodec.MODEL_LIVE_SCREEN }
+        AiStudioBidiJspbCodec.LiveProfile.SCREEN_DESCRIPTION -> {
+            val raw = screenDescriptionModel.trim()
+            if (raw.isBlank() || raw == AiStudioBidiJspbCodec.MODEL_LIVE_SCREEN) {
+                "gemini-3.8-live"
+            } else {
+                raw
+            }
+        }
         AiStudioBidiJspbCodec.LiveProfile.TRANSLATE -> AiStudioBidiJspbCodec.MODEL_LIVE_TRANSLATE
         AiStudioBidiJspbCodec.LiveProfile.TRANSCRIBE -> AiStudioBidiJspbCodec.MODEL_LIVE_TRANSCRIBE
+    }
+
+    private val effectiveVoiceName: String? = when (profile) {
+        AiStudioBidiJspbCodec.LiveProfile.TRANSCRIBE -> null
+        AiStudioBidiJspbCodec.LiveProfile.SCREEN_DESCRIPTION -> {
+            val raw = voiceName?.trim().orEmpty()
+            if (raw.isBlank() || raw.contains('-')) "Zephyr" else raw
+        }
+        AiStudioBidiJspbCodec.LiveProfile.TRANSLATE -> {
+            val raw = voiceName?.trim().orEmpty()
+            if (raw.isBlank() || raw.contains('-')) "Arlo" else raw
+        }
     }
 
     private val effectiveSystemInstruction: String? = when (profile) {
@@ -91,7 +109,7 @@ internal class AiStudioWebRealtimeClient(
             2,
             TAG,
             "CONNECT_START version=$VERSION profile=$profile model=$modelId target=$targetLanguage " +
-                "voice=${voiceName ?: "default"} proactiveVideo=$proactiveVideo voicePreview=$isVoicePreview " +
+                "voice=${effectiveVoiceName ?: "default"}(raw=${voiceName ?: "default"}) proactiveVideo=$proactiveVideo voicePreview=$isVoicePreview " +
                 "sysInstLen=${effectiveSystemInstruction?.length ?: 0} maxQueuedBytes=$maxQueuedWireBytes",
         )
 
@@ -216,7 +234,7 @@ internal class AiStudioWebRealtimeClient(
                 modelId = modelId,
                 targetLanguage = targetLanguage,
                 systemInstruction = effectiveSystemInstruction,
-                voiceName = voiceName,
+                voiceName = effectiveVoiceName,
                 proactiveVideo = proactiveVideo,
                 resumptionToken = latestResumptionToken,
             )

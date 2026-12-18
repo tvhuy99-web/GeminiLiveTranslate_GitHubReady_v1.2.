@@ -151,15 +151,18 @@ object AiStudioWebSessionR17ProductionBootstrap {
       if(!(t==='BUTTON'||r==='button'))continue;
       if(el.disabled||attr(el,'aria-disabled')==='true'||!isVisibleEl(el))continue;
       const l=label(el),am=ancestorMeta(el);
+      if(/\bcancel\b/.test(l))continue;
       const inCdk=/cdk-overlay|dialog|modal/.test(am);
       const inPanel=/drawer|sheet|panel|sidenav|settings|system.?instruction|voice/.test(am);
       const hasMatClose=el.hasAttribute&&el.hasAttribute('mat-dialog-close');
+      const isConfirm=/\b(apply|save|done|confirm|select|ok)\b/.test(l)&&!/voice_selection/.test(l);
       let sc=0;
-      if(hasMatClose)sc=140;
-      else if(inCdk&&/\b(close|done|save|apply|dismiss|back|arrow_back)\b/.test(l))sc=130;
-      else if(inPanel&&/\b(close|done|save|apply|dismiss|back|arrow_back)\b/.test(l))sc=100;
+      if((inCdk||inPanel)&&isConfirm)sc=170;
+      else if(hasMatClose)sc=130;
+      else if(inCdk&&/\b(close|dismiss|back|arrow_back)\b/.test(l))sc=120;
+      else if(inPanel&&/\b(close|dismiss|back|arrow_back)\b/.test(l))sc=100;
       else if(attr(el,'aria-expanded')==='true'&&/system.?instruction|run.?settings|\btune\b|settings/.test(l))sc=80;
-      if(sc>0&&(!best||sc>best.score))best={el:el,score:sc};
+      if(sc>0&&(!best||sc>best.score))best={el:el,score:sc,label:l.slice(0,60)};
     }
     return best?best.el:null;
   }
@@ -383,10 +386,28 @@ object AiStudioWebSessionR17ProductionBootstrap {
     if(!hasStartControl&&!state.instructionUiOpened&&!state.voiceUiOpened)return false;
     const opt=findVoiceOption(snapshot,state.voiceName);
     if(opt&&opt.el){
-      if(clickElement(opt.el,'select-voice-option')){
+      let clickTarget=opt.el;
+      try{
+        const innerRadio=clickTarget.querySelector&&clickTarget.querySelector('input[type="radio"],[role="radio"],mat-radio-button');
+        if(innerRadio&&isVisibleEl(innerRadio))clickTarget=innerRadio;
+      }catch(_){}
+      try{
+        const w=clickTarget.ownerDocument&&clickTarget.ownerDocument.defaultView?clickTarget.ownerDocument.defaultView:window;
+        clickTarget.dispatchEvent(new w.MouseEvent('mousedown',{bubbles:true,cancelable:true,view:w}));
+        clickTarget.dispatchEvent(new w.MouseEvent('mouseup',{bubbles:true,cancelable:true,view:w}));
+      }catch(_){}
+      if(clickElement(clickTarget,'select-voice-option')){
         state.voiceApplied=true;
         state.voiceAppliedAt=Date.now();
-        diag('VOICE_UI_APPLIED',{voice:state.voiceName,via:'option-click',label:opt.label,attempts:state.voiceAttempts});
+        const ovBtns=[];
+        for(let i=0;i<snapshot.interactive.length&&ovBtns.length<8;i++){
+          const b=snapshot.interactive[i];
+          if((tag(b)==='BUTTON'||role(b)==='button')&&isVisibleEl(b)){
+            const bl=label(b);
+            if(bl&&!/play.?voice|play.?current.?voice|play_arrow/.test(bl))ovBtns.push(bl.slice(0,40));
+          }
+        }
+        diag('VOICE_UI_APPLIED',{voice:state.voiceName,via:'option-click',label:opt.label,tag:tag(clickTarget),role:role(clickTarget),cls:attr(clickTarget,'class').slice(0,80),overlayButtons:ovBtns,attempts:state.voiceAttempts});
         state.lastBlocker='settling-voice-selection';
         return true;
       }

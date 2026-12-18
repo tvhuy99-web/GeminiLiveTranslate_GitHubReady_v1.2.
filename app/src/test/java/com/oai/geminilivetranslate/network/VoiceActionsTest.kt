@@ -63,6 +63,43 @@ class VoiceActionsTest {
         assertNull(VoiceTool.command(JSONObject().put("args", JSONObject().put("command", 5)), false))
     }
 
+    @Test fun controlsNeverSendCustomOrDefaultInstructions() {
+        for (prompt in listOf(null, "Chỉ kể chuyện. Không thực hiện thao tác.")) {
+            val duplex = JSONObject(GeminiLiveDuplexScreenClient.createInteractionMessage(
+                "vi", customPrompt = prompt, controls = true,
+            ))
+            assertFalse(duplex.has("system_instruction"))
+            assertEquals(1, duplex.getJSONArray("tools").length())
+            for (model in listOf("gemini-live-1", "gemini-4-live")) {
+                for (proactive in listOf(true, false)) {
+                    val setup = JSONObject(GeminiScreenDescriptionLiveClient.createSetupMessage(
+                        "vi", customPrompt = prompt, model = model, proactiveVideo = proactive, controls = true,
+                    )).getJSONObject("setup")
+                    assertFalse(setup.has("systemInstruction"))
+                    assertFalse(setup.has("proactivity"))
+                    assertEquals(1, setup.getJSONArray("tools").length())
+                    if (prompt != null) assertFalse(setup.toString().contains(prompt))
+                }
+            }
+            if (prompt != null) assertFalse(duplex.toString().contains(prompt))
+        }
+    }
+
+    @Test fun descriptionModeRetainsSavedPromptAndVideoSetting() {
+        val saved = "Mô tả bằng tiếng Việt"
+        val duplex = JSONObject(GeminiLiveDuplexScreenClient.createInteractionMessage("vi", customPrompt = saved))
+        assertEquals(saved, duplex.getString("system_instruction"))
+        for (model in listOf("gemini-live-1", "gemini-4-live")) {
+            val setup = JSONObject(GeminiScreenDescriptionLiveClient.createSetupMessage(
+                "vi", customPrompt = saved, model = model, proactiveVideo = true,
+            )).getJSONObject("setup")
+            assertEquals(saved, setup.getJSONObject("systemInstruction")
+                .getJSONArray("parts").getJSONObject(0).getString("text"))
+            assertTrue(setup.getJSONObject("proactivity").getBoolean("proactiveVideo"))
+            assertFalse(setup.has("tools"))
+        }
+    }
+
     @Test fun noToolsInDefaultSessions() {
         val bidi = JSONObject(GeminiScreenDescriptionLiveClient.createSetupMessage("vi")).getJSONObject("setup")
         val live = JSONObject(GeminiLiveDuplexScreenClient.createInteractionMessage("vi"))

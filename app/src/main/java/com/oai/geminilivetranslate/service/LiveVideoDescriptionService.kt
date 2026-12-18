@@ -150,9 +150,20 @@ class LiveVideoDescriptionService : Service() {
         }
 
         val settings = preferences.load()
-        val customPrompt = preferences.loadLiveDescriptionPrompt()
-            .trim()
-            .takeIf(String::isNotBlank)
+        val wantsControl = !useCamera && preferences.voiceActionsEnabled() &&
+            connectionMode == AiConnectionModeStore.MODE_API_KEY
+        val gestureService = com.oai.geminilivetranslate.actions.ScreenGestureService.connected
+        if (wantsControl && (Build.VERSION.SDK_INT < 30 || !activeMicEnabled || gestureService == null)) {
+            failSession("Cần Android 11, micro và dịch vụ trợ năng Gemini Live để điều khiển. Hãy kiểm tra rồi bắt đầu lại.")
+            return
+        }
+        val customPrompt = if (wantsControl) null else
+            preferences.loadLiveDescriptionPrompt().trim().takeIf(String::isNotBlank)
+        val source = when {
+            wantsControl -> "none"
+            customPrompt != null -> "custom"
+            else -> "default"
+        }
         val selectedModel = preferences.loadScreenDescriptionLiveModel()
         val activeModel = AppPreferences.resolveActiveScreenDescriptionLiveModel(selectedModel)
         logger.log(2, TAG, "MODEL_SELECTED model=$activeModel modelFallback=false")
@@ -174,12 +185,9 @@ class LiveVideoDescriptionService : Service() {
         }
         outputPlayer = player
 
-        val controls = if (Build.VERSION.SDK_INT >= 30 && !useCamera && activeMicEnabled &&
-            preferences.voiceActionsEnabled() && connectionMode == AiConnectionModeStore.MODE_API_KEY) {
-            com.oai.geminilivetranslate.actions.ScreenGestureService.connected?.let {
-                com.oai.geminilivetranslate.actions.VoiceActions(it) { metric ->
-                    logger.log(3, TAG, "VOICE_ACTION $metric")
-                }
+        val controls = if (wantsControl) {
+            com.oai.geminilivetranslate.actions.VoiceActions(requireNotNull(gestureService)) { metric ->
+                logger.log(if (metric.startsWith("result=")) 2 else 3, TAG, "VOICE_ACTION $metric")
             }
         } else null
         actions = controls
@@ -280,14 +288,18 @@ class LiveVideoDescriptionService : Service() {
                                 "FRAME_PIPELINE_CAPTURE_ACTIVE setupCallback=$callbackIndex " +
                                     "dispatchesBeforeStart=${frameDispatchSeq.get()}",
                             )
-                            publish(if (controls == null) "Đang mô tả thời gian thực" else "Đang mô tả và điều khiển bằng giọng nói", running = true)
                             if (activeMicEnabled && selectedBackend != "ai_studio") startMicCapture()
+                            if (wantsControl && micThread == null) {
+                                failSession("Không mở được micro. Hãy kiểm tra quyền thu âm rồi bắt đầu lại.")
+                                return@onSuccess
+                            }
+                            publish(if (controls == null) "Đang mô tả thời gian thực" else "Điều khiển màn hình đang bật. Hãy nói yêu cầu của bạn.", running = true)
                             logger.log(
                                 2,
                                 TAG,
                                 "LIVE_READY model=$activeModel screen=true micInput=$activeMicEnabled " +
                                     "audioOutput=true language=$outputLanguage connectionMode=$connectionMode backend=$selectedBackend " +
-                                        "promptSource=${if (customPrompt == null) "default" else "custom"} " +
+                                        "screenAction=$wantsControl promptSource=$source " +
                                     "promptChars=${customPrompt?.length ?: 0}",
                             )
                         }
@@ -337,7 +349,7 @@ class LiveVideoDescriptionService : Service() {
             TAG,
             "START model=$activeModel input=screen-jpeg maxFps=1 micInput=$activeMicEnabled " +
                 "audioOutput=true connectionMode=$connectionMode backend=$selectedBackend " +
-                    "promptSource=${if (customPrompt == null) "default" else "custom"} " +
+                    "screenAction=$wantsControl promptSource=$source " +
                 "promptChars=${customPrompt?.length ?: 0}",
         )
         logger.log(

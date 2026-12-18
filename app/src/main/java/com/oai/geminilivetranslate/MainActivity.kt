@@ -834,7 +834,15 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (controls && com.oai.geminilivetranslate.actions.ScreenGestureService.connected == null) {
-            toast("Chỉ mô tả. Hãy bật Gemini Live – Điều khiển màn hình trong Trợ năng rồi bắt đầu lại.")
+            AlertDialog.Builder(this)
+                .setTitle("Chưa thể điều khiển màn hình")
+                .setMessage("Bật Gemini Live – Điều khiển màn hình trong Trợ năng rồi bắt đầu lại. Để chỉ mô tả, hãy tắt điều khiển trong cài đặt giọng.")
+                .setPositiveButton("Mở Trợ năng") { _, _ ->
+                    startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
+                .setNegativeButton("Hủy", null)
+                .show()
+            return
         }
         val manager = getSystemService(MediaProjectionManager::class.java)
         val capture = if (controls && Build.VERSION.SDK_INT >= 34) {

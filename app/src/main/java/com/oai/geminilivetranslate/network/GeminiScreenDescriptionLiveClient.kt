@@ -101,8 +101,8 @@ internal class GeminiScreenDescriptionLiveClient(
         logger.log(
             2,
             TAG,
-            "Mở Gemini Live visual-only generation=$generation reason=$reason model=$model " +
-                "resume=${!resumptionHandle.isNullOrBlank()} output=AUDIO micInput=false",
+            "Mở Gemini Live generation=$generation reason=$reason model=$model " +
+                "resume=${!resumptionHandle.isNullOrBlank()} output=AUDIO screenAction=${actions != null}",
         )
 
         val newSocket = runCatching {
@@ -115,7 +115,7 @@ internal class GeminiScreenDescriptionLiveClient(
                     logger.log(
                         2,
                         TAG,
-                        "WebSocket đã mở generation=$generation; gửi setup visual-only " +
+                        "WebSocket đã mở generation=$generation; gửi setup " +
                             "resume=${!resumptionHandle.isNullOrBlank()}",
                     )
                     if (!webSocket.send(createSetupMessage(outputLanguage, resumptionHandle, systemPrompt, voiceName, proactiveVideo, model, actions != null))) {
@@ -257,17 +257,19 @@ internal class GeminiScreenDescriptionLiveClient(
         if (explicitlyClosed.get()) return SendResult.CLOSED
         if (!setupComplete.get()) return SendResult.NOT_READY
         if (goAwayRequested.get()) return SendResult.NOT_READY
-        if (!proactiveVideo && !turnInFlight.compareAndSet(false, true)) return SendResult.SENT
+        // Voice control streams frames continuously without injecting a narration request.
+        val needsHeartbeat = actions == null && !proactiveVideo
+        if (needsHeartbeat && !turnInFlight.compareAndSet(false, true)) return SendResult.SENT
 
         val frame = latestPendingFrame.getAndSet(null)
         if (frame == null) {
-            if (!proactiveVideo) turnInFlight.set(false)
+            if (needsHeartbeat) turnInFlight.set(false)
             return SendResult.SENT
         }
 
         val frameResult = sendRealtimePayload(createVideoMessage(frame), dropOnBackpressure = true)
         if (frameResult != SendResult.SENT) {
-            if (!proactiveVideo) turnInFlight.set(false)
+            if (needsHeartbeat) turnInFlight.set(false)
             latestPendingFrame.compareAndSet(null, frame)
             return frameResult
         }
@@ -277,11 +279,11 @@ internal class GeminiScreenDescriptionLiveClient(
             logger.log(
                 3,
                 TAG,
-                "Đã gửi serverFrame=$sentFrames accepted=${acceptedFrames.get()} jpegBytes=${frame.size} micInput=false proactiveVideo=$proactiveVideo",
+                "Đã gửi serverFrame=$sentFrames accepted=${acceptedFrames.get()} jpegBytes=${frame.size} needsHeartbeat=$needsHeartbeat",
             )
         }
 
-        if (proactiveVideo) return SendResult.SENT
+        if (!needsHeartbeat) return SendResult.SENT
 
         val heartbeatResult = sendHeartbeatDirect()
         if (heartbeatResult != SendResult.SENT) {
@@ -353,7 +355,7 @@ internal class GeminiScreenDescriptionLiveClient(
                     2,
                     TAG,
                     "Setup hoàn tất generation=$generation resumed=$wasReconnect; " +
-                        "chờ frame rồi gửi frame+heartbeat, micInput=false",
+                        "screenAction=${actions != null}",
                 )
                 listener.onSetupComplete()
                 drainPendingAfterTurn()
@@ -562,20 +564,9 @@ internal class GeminiScreenDescriptionLiveClient(
                     ),
                 )
             }
-            val instruction = customPrompt
-                ?.trim()
-                ?.takeIf(String::isNotBlank)
-                ?: systemInstruction(outputLanguage, proactiveVideo)
             val setup = JSONObject()
                 .put("model", "models/${model.ifBlank { MODEL }}")
                 .put("generationConfig", generationConfig)
-                .put(
-                    "systemInstruction",
-                    JSONObject().put(
-                        "parts",
-                        JSONArray().put(JSONObject().put("text", if (controls) VoiceTool.prompt(instruction) else instruction)),
-                    ),
-                )
                 .put("outputAudioTranscription", JSONObject())
                 .put("sessionResumption", sessionResumption)
                 .put(
@@ -585,8 +576,13 @@ internal class GeminiScreenDescriptionLiveClient(
             if (controls) {
                 setup.put("tools", VoiceTool.tools(false))
                 setup.put("inputAudioTranscription", JSONObject())
+            } else {
+                val instruction = customPrompt?.trim()?.takeIf(String::isNotBlank)
+                    ?: systemInstruction(outputLanguage, proactiveVideo)
+                setup.put("systemInstruction", JSONObject()
+                    .put("parts", JSONArray().put(JSONObject().put("text", instruction))))
             }
-            if (proactiveVideo) {
+            if (!controls && proactiveVideo) {
                 setup.put(
                     "proactivity",
                     JSONObject()

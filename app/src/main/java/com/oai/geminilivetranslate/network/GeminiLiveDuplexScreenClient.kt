@@ -186,7 +186,7 @@ internal class GeminiLiveDuplexScreenClient(
                         TAG,
                         "DUPLEX_WS_OPEN generation=$generation http=${response.code} " +
                             "action=${if (resumeInteractionId.isNullOrBlank()) "interaction.create" else "interaction.connect"} " +
-                            "sent=$sent payloadBytes=${payload.length}",
+                            "sent=$sent screenAction=${actions != null} payloadChars=${payload.length}",
                     )
                     if (!sent) {
                         deliverError(IllegalStateException("Không gửi được yêu cầu khởi tạo Duplex 1"))
@@ -519,8 +519,6 @@ internal class GeminiLiveDuplexScreenClient(
             thinkingLevel: String = DEFAULT_THINKING_LEVEL,
             controls: Boolean = false,
         ): String {
-            val basePrompt = customPrompt?.trim()?.takeIf(String::isNotBlank)
-                ?: GeminiScreenDescriptionLiveClient.systemInstruction(outputLanguage)
             val safeThinking = if (thinkingLevel in setOf("low", "medium", "high")) thinkingLevel else DEFAULT_THINKING_LEVEL
             val generationConfig = JSONObject()
                 .put("thinking_level", safeThinking)
@@ -541,8 +539,14 @@ internal class GeminiLiveDuplexScreenClient(
                 .put("event_type", "interaction.create")
                 .put("model", MODEL)
                 .put("store", false)
-                .put("system_instruction", if (controls) VoiceTool.prompt(basePrompt) else basePrompt)
-                .apply { if (controls) put("tools", VoiceTool.tools(true)) }
+                .apply {
+                    if (controls) {
+                        put("tools", VoiceTool.tools(true))
+                    } else {
+                        put("system_instruction", customPrompt?.trim()?.takeIf(String::isNotBlank)
+                            ?: GeminiScreenDescriptionLiveClient.systemInstruction(outputLanguage))
+                    }
+                }
                 .put("generation_config", generationConfig)
                 .toString()
         }

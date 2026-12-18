@@ -188,16 +188,10 @@ object VoiceAndContextDialog {
                     text = "Điều khiển màn hình bằng giọng nói (thử nghiệm, API Key)"
                     minHeight = dp(48)
                     isChecked = preferences.voiceActionsEnabled()
-                    setOnCheckedChangeListener { _, enabled ->
-                        if (enabled) {
-                            liveMicCheckBox?.isChecked = true
-                            liveCameraCheckBox?.isChecked = false
-                        }
-                    }
                 }
                 root.addView(actionsBox)
                 root.addView(TextView(activity).apply {
-                    text = "Áp dụng từ phiên tiếp theo. Chia sẻ toàn màn hình và micro với Gemini. Ảnh kiểm tra được xử lý trên máy. Thử “Nhấn Open”, “Cuộn xuống”, “Quay lại”. Dừng bằng thông báo."
+                    text = "Khi bật, Gemini chờ yêu cầu của bạn, không dùng lời nhắc mô tả đã lưu. Chia sẻ toàn màn hình và micro với Gemini. Ảnh kiểm tra được xử lý trên máy. Thử “Nhấn Open”, “Cuộn xuống”, “Quay lại”. Dừng bằng thông báo."
                 })
                 root.addView(Button(activity).apply {
                     text = "Mở cài đặt trợ năng cho Gemini Live"
@@ -241,6 +235,23 @@ object VoiceAndContextDialog {
             )
         }
         root.addView(contextInput)
+
+        actionsBox?.let { box ->
+            fun showControlMode(enabled: Boolean) {
+                if (enabled) {
+                    liveMicCheckBox?.isChecked = true
+                    liveCameraCheckBox?.isChecked = false
+                }
+                liveMicCheckBox?.isEnabled = !enabled
+                liveCameraCheckBox?.isEnabled = !enabled
+                val visibility = if (enabled) View.GONE else View.VISIBLE
+                contextLabel.visibility = visibility
+                contextInput.visibility = visibility
+                proactiveVideoCheckBox?.visibility = visibility
+            }
+            showControlMode(box.isChecked)
+            box.setOnCheckedChangeListener { _, enabled -> showControlMode(enabled) }
+        }
 
         val defaultVoiceLabel = "Mặc định (Nhân bản giọng gốc)"
 
@@ -501,8 +512,10 @@ object VoiceAndContextDialog {
                 if (liveScreenDescription) {
                     preferences.setScreenDescriptionVoiceLanguage(selectedLanguage)
                     preferences.setScreenDescriptionVoiceName(selectedVoice)
-                    preferences.setLiveDescriptionPrompt(textValue)
-                    proactiveVideoCheckBox?.let { preferences.setProactiveVideoEnabled(it.isChecked) }
+                    if (actionsBox?.isChecked != true) {
+                        preferences.setLiveDescriptionPrompt(textValue)
+                        proactiveVideoCheckBox?.let { preferences.setProactiveVideoEnabled(it.isChecked) }
+                    }
                     actionsBox?.let {
                         preferences.setVoiceActionsEnabled(it.isChecked && liveMicCheckBox?.isChecked == true &&
                             liveCameraCheckBox?.isChecked != true)

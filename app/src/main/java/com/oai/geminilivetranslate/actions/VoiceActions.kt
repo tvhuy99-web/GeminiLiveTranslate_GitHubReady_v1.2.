@@ -159,10 +159,13 @@ internal class VoiceActions(
         main.post {
             if (closed.get() || !seen.add(id)) return@post
             fun reply(status: String) = send(VoiceTool.respond(duplex, id, status))
-            if (command == null || active != null || !service.ready()) {
-                reply("blocked_or_busy")
-                return@post
+            fun reject(reason: String) {
+                metric("result=$reason")
+                reply(reason)
             }
+            if (command == null) return@post reject("unsupported_command")
+            if (active != null) return@post reject("busy")
+            if (!service.ready()) return@post reject("screen_unavailable")
             active = id
             val token = ++serial
             val epoch = service.windowEpoch

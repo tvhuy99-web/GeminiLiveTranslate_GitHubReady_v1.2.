@@ -222,9 +222,7 @@ object AiStudioWebSessionR14DirectLiveEngine {
             }
             if(!hasSetup&&txt.indexOf('req0___data__=')>=0){
               releaseScreenTurnIfIdle();
-              const wantHeartbeat=state.screenHeartbeatEnabled&&state.screenSetupComplete&&state.screenHeartbeatPending&&!state.screenTurnInFlight&&!!state.screenHeartbeatText;
-              const wantPromptOnly=!state.screenHeartbeatEnabled&&state.screenSetupComplete&&!state.streamSystemPromptSent&&!!state.screenSystemPrompt;
-              if((wantHeartbeat||wantPromptOnly)&&(!isBytes||encoder)){
+              if(state.screenHeartbeatEnabled&&state.screenSetupComplete&&state.screenHeartbeatPending&&!state.screenTurnInFlight&&state.screenHeartbeatText&&(!isBytes||encoder)){
                 try{
                   const parts=txt.split('&');
                   let cnt='',ofs='',slot=-1,partIdx=-1;
@@ -239,19 +237,17 @@ object AiStudioWebSessionR14DirectLiveEngine {
                   }
                   if(partIdx>=0){
                     const seedPrompt=!state.streamSystemPromptSent&&!!state.screenSystemPrompt;
-                    const payloadText=wantPromptOnly?('[HƯỚNG DẪN HỆ THỐNG]\n'+state.screenSystemPrompt+'\n\nHãy bắt đầu quan sát màn hình và mô tả ngắn gọn bằng tiếng Việt khi có nội dung.'):(seedPrompt?('[HƯỚNG DẪN HỆ THỐNG]\n'+state.screenSystemPrompt+'\n\n[NHỊP QUAN SÁT]\n'+state.screenHeartbeatText):state.screenHeartbeatText);
+                    const payloadText=seedPrompt?('[HƯỚNG DẪN HỆ THỐNG]\n'+state.screenSystemPrompt+'\n\n[NHỊP QUAN SÁT]\n'+state.screenHeartbeatText):state.screenHeartbeatText;
                     parts[partIdx]='req'+slot+'___data__='+encodeURIComponent(JSON.stringify([null,null,payloadText]));
                     const rebuilt=parts.join('&');
                     outChunk=isBytes?encoder.encode(rebuilt):rebuilt;
                     if(seedPrompt)state.streamSystemPromptSent=true;
-                    if(wantHeartbeat){
-                      state.screenHeartbeatPending=false;
-                      state.screenTurnInFlight=true;
-                      state.lastScreenHeartbeatAt=Date.now();
-                      state.screenHeartbeatsInjected++;
-                    }
+                    state.screenHeartbeatPending=false;
+                    state.screenTurnInFlight=true;
+                    state.lastScreenHeartbeatAt=Date.now();
+                    state.screenHeartbeatsInjected++;
                     state.streamHeartbeatsInjected++;
-                    emit('STREAM_HEARTBEAT_INJECTED',{count:state.streamHeartbeatsInjected,reqIndex:slot,batchCount:cnt,ofs:ofs,textChars:payloadText.length,promptSeeded:seedPrompt,promptOnly:wantPromptOnly,bytesBefore:bytes,bytesAfter:isBytes?outChunk.byteLength:outChunk.length,enc:'uri'});
+                    emit('STREAM_HEARTBEAT_INJECTED',{count:state.streamHeartbeatsInjected,reqIndex:slot,batchCount:cnt,ofs:ofs,textChars:payloadText.length,promptSeeded:seedPrompt,bytesBefore:bytes,bytesAfter:isBytes?outChunk.byteLength:outChunk.length,enc:'uri'});
                   }
                 }catch(e){
                   state.screenHeartbeatProtocolErrors++;
@@ -428,7 +424,7 @@ object AiStudioWebSessionR14DirectLiveEngine {
     state.screenHeartbeatEnabled=enabled===true;
     state.screenHeartbeatText=state.screenHeartbeatEnabled?String(text||'').trim().slice(0,4000):'';
     state.screenVoiceName=String(voiceName||'').trim().slice(0,64);
-    state.screenSystemPrompt=String(systemPrompt||'').trim().slice(0,12000);
+    state.screenSystemPrompt=state.screenHeartbeatEnabled?String(systemPrompt||'').trim().slice(0,12000):'';
     state.streamSystemPromptSent=false;
     state.streamVoiceOverridden=false;
     state.screenSetupComplete=false;
@@ -437,10 +433,10 @@ object AiStudioWebSessionR14DirectLiveEngine {
     return describe();
   }
   function markScreenSetupComplete(){
-    if(!state.screenHeartbeatEnabled&&!state.screenSystemPrompt)return describe();
+    if(!state.screenHeartbeatEnabled)return describe();
     if(!state.screenSetupComplete){
       state.screenSetupComplete=true;
-      emit('SCREEN_SETUP_COMPLETE',{heartbeatEnabled:state.screenHeartbeatEnabled,promptOnly:!state.screenHeartbeatEnabled&&!!state.screenSystemPrompt});
+      emit('SCREEN_SETUP_COMPLETE',{heartbeatEnabled:true});
     }
     return describe();
   }

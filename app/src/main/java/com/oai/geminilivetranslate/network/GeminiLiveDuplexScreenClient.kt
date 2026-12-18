@@ -2,6 +2,7 @@ package com.oai.geminilivetranslate.network
 
 import android.os.SystemClock
 import com.oai.geminilivetranslate.core.SessionLogger
+import com.oai.geminilivetranslate.core.ScreenControlProtocol
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -29,6 +30,7 @@ internal class GeminiLiveDuplexScreenClient(
     private val voiceName: String? = null,
     private val voiceLanguage: String = DEFAULT_VOICE_LANGUAGE,
     private val thinkingLevel: String = DEFAULT_THINKING_LEVEL,
+    private val screenControlEnabled: Boolean = false,
     private val maxQueuedWireBytes: Long = DEFAULT_MAX_QUEUED_WIRE_BYTES,
 ) {
     interface Listener {
@@ -37,6 +39,7 @@ internal class GeminiLiveDuplexScreenClient(
         fun onTranscript(text: String)
         fun onTurnComplete() = Unit
         fun onInterrupted() = Unit
+        fun onToolCall(callId: String, name: String, args: JSONObject) = Unit
         fun onError(error: Throwable)
         fun onClosed(reason: String)
     }
@@ -106,6 +109,19 @@ internal class GeminiLiveDuplexScreenClient(
         }
     }
 
+    fun sendToolResponse(callId: String, name: String, response: JSONObject): SendResult {
+        if (explicitlyClosed.get()) return SendResult.CLOSED
+        if (!setupComplete.get()) return SendResult.NOT_READY
+        val ws = activeWebSocket.get() ?: return SendResult.NOT_READY
+        val payload = JSONObject()
+            .put("event_type", "input.tool_result")
+            .put("call_id", callId)
+            .put("name", name)
+            .put("result", response)
+            .toString()
+        return if (ws.send(payload)) SendResult.SENT else SendResult.FAILED
+    }
+
     fun sendVideoFrame(jpeg: ByteArray): SendResult {
         if (explicitlyClosed.get()) return SendResult.CLOSED
         if (jpeg.isEmpty()) return SendResult.SENT
@@ -170,6 +186,7 @@ internal class GeminiLiveDuplexScreenClient(
                             voiceName = voiceName,
                             voiceLanguage = voiceLanguage,
                             thinkingLevel = thinkingLevel,
+                            screenControlEnabled = screenControlEnabled,
                         )
                     } else {
                         JSONObject()
@@ -298,7 +315,13 @@ internal class GeminiLiveDuplexScreenClient(
                 listener.onTurnComplete()
             }
 
-            "step.start", "step.delta", "step.stop" -> Unit
+            "step.start", "step.delta", "step.stop" -> {
+                dispatchDuplexToolCalls(json)
+            }
+
+            "tool.call", "function_call", "interaction.requires_action" -> {
+                dispatchDuplexToolCalls(json)
+            }
 
             "output.transcript.start" -> {
                 val transcriptId = json.optString("transcript_id")
@@ -378,6 +401,38 @@ internal class GeminiLiveDuplexScreenClient(
                             "eventType=${eventType.ifBlank { "<missing>" }} keys=[$keys]",
                     )
                 }
+            }
+        }
+    }
+
+    private fun dispatchDuplexToolCalls(json: JSONObject) {
+        val singleName = json.optString("name").ifBlank { json.optString("function_name") }
+        if (singleName.isNotBlank()) {
+            val callId = json.optString("call_id").ifBlank { json.optString("id").ifBlank { "duplex-call" } }
+            val args = json.optJSONObject("arguments")
+                ?: json.optJSONObject("args")
+                ?: runCatching { JSONObject(json.optString("arguments", "{}")) }.getOrDefault(JSONObject())
+            logger.log(2, TAG, "DUPLEX_TOOL_CALL id=$callId name=$singleName args=${args.toString().take(240)}")
+            listener.onToolCall(callId, singleName, args)
+            return
+        }
+        val arrays = listOfNotNull(
+            json.optJSONArray("tool_calls"),
+            json.optJSONArray("functionCalls"),
+            json.optJSONObject("delta")?.optJSONArray("tool_calls"),
+        )
+        for (arr in arrays) {
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val fn = item.optJSONObject("function") ?: item
+                val name = fn.optString("name")
+                if (name.isBlank()) continue
+                val callId = item.optString("id").ifBlank { item.optString("call_id").ifBlank { "duplex-$i" } }
+                val args = fn.optJSONObject("arguments")
+                    ?: fn.optJSONObject("args")
+                    ?: runCatching { JSONObject(fn.optString("arguments", "{}")) }.getOrDefault(JSONObject())
+                logger.log(2, TAG, "DUPLEX_TOOL_CALL id=$callId name=$name args=${args.toString().take(240)}")
+                listener.onToolCall(callId, name, args)
             }
         }
     }
@@ -507,9 +562,14 @@ internal class GeminiLiveDuplexScreenClient(
             voiceName: String? = null,
             voiceLanguage: String = DEFAULT_VOICE_LANGUAGE,
             thinkingLevel: String = DEFAULT_THINKING_LEVEL,
+            screenControlEnabled: Boolean = false,
         ): String {
-            val basePrompt = customPrompt?.trim()?.takeIf(String::isNotBlank)
-                ?: GeminiScreenDescriptionLiveClient.systemInstruction(outputLanguage)
+            val basePrompt = if (screenControlEnabled) {
+                ScreenControlProtocol.controlSystemInstruction(outputLanguage, useNativeTools = true)
+            } else {
+                customPrompt?.trim()?.takeIf(String::isNotBlank)
+                    ?: GeminiScreenDescriptionLiveClient.systemInstruction(outputLanguage)
+            }
             val safeThinking = if (thinkingLevel in setOf("low", "medium", "high")) thinkingLevel else DEFAULT_THINKING_LEVEL
             val generationConfig = JSONObject()
                 .put("thinking_level", safeThinking)
@@ -532,6 +592,11 @@ internal class GeminiLiveDuplexScreenClient(
                 .put("store", false)
                 .put("system_instruction", basePrompt)
                 .put("generation_config", generationConfig)
+                .apply {
+                    if (screenControlEnabled) {
+                        put("tools", ScreenControlProtocol.interactionsToolsJson())
+                    }
+                }
                 .toString()
         }
 

@@ -2,4 +2,5 @@
     <string name="app_name">Gemini Live Translate</string>
     <string name="notification_channel_active">Dịch trực tiếp</string>
     <string name="notification_channel_capture">Thu âm nội bộ</string>
+    <string name="screen_control_accessibility_description">Cho phép Gemini Live Translate thực hiện thao tác chạm, vuốt và nhập chữ trực tiếp trên màn hình theo lệnh giọng nói của bạn (hỗ trợ cả giao diện không tiếp cận).</string>
 </resources>

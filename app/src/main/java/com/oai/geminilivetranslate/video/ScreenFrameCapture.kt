@@ -24,6 +24,7 @@ class ScreenFrameCapture(
     private val mediaProjection: MediaProjection,
     private val logger: SessionLogger,
     private val onFrame: (ByteArray) -> Unit,
+    private val drawCoordinateGrid: Boolean = false,
 ) {
     private val appContext = context.applicationContext
     private val closed = AtomicBoolean(false)
@@ -43,6 +44,8 @@ class ScreenFrameCapture(
     private var lastFrameAt = 0L
     private var lastDeliveredAt = 0L
     private var lastDeliveredLuma: ByteArray? = null
+    @Volatile private var latestLumaSnapshot: ByteArray? = null
+    private val forceNextFrame = AtomicBoolean(false)
     private var imageCallbacks = 0L
     private var acquiredImages = 0L
     private var acquireNulls = 0L
@@ -85,6 +88,18 @@ class ScreenFrameCapture(
                 "densityDpi=$densityDpi maxFps=1 audioInput=false virtualDisplay=${virtualDisplay != null} " +
                 "surfaceValid=${runCatching { imageReader.surface.isValid }.getOrDefault(false)} workerAlive=${workerThread.isAlive}",
         )
+    }
+
+    fun latestLumaSnapshot(): ByteArray? = latestLumaSnapshot?.copyOf()
+
+    fun hasScreenChangedSince(previousLuma: ByteArray?): Boolean? {
+        val prev = previousLuma ?: return null
+        val cur = latestLumaSnapshot ?: return null
+        return !isStaticFrame(prev, cur)
+    }
+
+    fun requestImmediateFrame() {
+        forceNextFrame.set(true)
     }
 
     fun close() {
@@ -138,8 +153,9 @@ class ScreenFrameCapture(
             }
 
             val now = SystemClock.elapsedRealtime()
+            val forced = forceNextFrame.get()
             val ageMs = if (lastFrameAt == 0L) Long.MAX_VALUE else now - lastFrameAt
-            if (ageMs < FRAME_INTERVAL_MS) {
+            if (!forced && ageMs < FRAME_INTERVAL_MS) {
                 framesSkipped++
                 if (framesSkipped == 1L || framesSkipped % 120L == 0L) {
                     logger.log(
@@ -165,8 +181,10 @@ class ScreenFrameCapture(
             }
 
             val lumaSignature = extractLumaSignature(image)
+            if (lumaSignature != null) latestLumaSnapshot = lumaSignature
+            val consumeForced = forceNextFrame.getAndSet(false)
             val previousLuma = lastDeliveredLuma
-            if (lumaSignature != null && previousLuma != null &&
+            if (!consumeForced && lumaSignature != null && previousLuma != null &&
                 now - lastDeliveredAt < STATIC_KEEPALIVE_MS &&
                 isStaticFrame(previousLuma, lumaSignature)
             ) {
@@ -284,7 +302,17 @@ class ScreenFrameCapture(
         }
 
         return try {
-            encodeBounded(cropped, candidateId)
+            if (drawCoordinateGrid) {
+                val target = if (cropped.isMutable) cropped else cropped.copy(Bitmap.Config.ARGB_8888, true)
+                try {
+                    ScreenCoordinateGrid.drawOnto(target)
+                    encodeBounded(target, candidateId)
+                } finally {
+                    if (target !== cropped) target.recycle()
+                }
+            } else {
+                encodeBounded(cropped, candidateId)
+            }
         } finally {
             if (cropped !== padded) cropped.recycle()
             padded.recycle()

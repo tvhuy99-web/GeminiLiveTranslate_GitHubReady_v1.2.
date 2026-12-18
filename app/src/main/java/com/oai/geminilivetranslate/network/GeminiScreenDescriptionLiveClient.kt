@@ -2,6 +2,7 @@ package com.oai.geminilivetranslate.network
 
 import android.os.SystemClock
 import com.oai.geminilivetranslate.core.SessionLogger
+import com.oai.geminilivetranslate.core.ScreenControlProtocol
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -26,6 +27,7 @@ internal class GeminiScreenDescriptionLiveClient(
     private val voiceName: String? = null,
     private val proactiveVideo: Boolean = true,
     private val model: String = MODEL,
+    private val screenControlEnabled: Boolean = false,
     private val maxQueuedWireBytes: Long = DEFAULT_MAX_QUEUED_WIRE_BYTES,
 ) {
     interface Listener {
@@ -34,6 +36,7 @@ internal class GeminiScreenDescriptionLiveClient(
         fun onTranscript(text: String)
         fun onTurnComplete() = Unit
         fun onInterrupted() = Unit
+        fun onToolCall(callId: String, name: String, args: JSONObject) = Unit
         fun onError(error: Throwable)
         fun onClosed(reason: String)
     }
@@ -116,7 +119,7 @@ internal class GeminiScreenDescriptionLiveClient(
                         "WebSocket đã mở generation=$generation; gửi setup visual-only " +
                             "resume=${!resumptionHandle.isNullOrBlank()}",
                     )
-                    if (!webSocket.send(createSetupMessage(outputLanguage, resumptionHandle, systemPrompt, voiceName, proactiveVideo, model))) {
+                    if (!webSocket.send(createSetupMessage(outputLanguage, resumptionHandle, systemPrompt, voiceName, proactiveVideo, model, screenControlEnabled))) {
                         deliverError(IllegalStateException("Không gửi được cấu hình Gemini Live"))
                     }
                 }
@@ -211,6 +214,13 @@ internal class GeminiScreenDescriptionLiveClient(
         if (goAwayRequested.get()) return SendResult.NOT_READY
         if (pcm16kMono.isEmpty()) return SendResult.SENT
         return sendRealtimePayload(createAudioMessage(pcm16kMono), dropOnBackpressure = true)
+    }
+
+    fun sendToolResponse(callId: String, name: String, response: JSONObject): SendResult {
+        if (explicitlyClosed.get()) return SendResult.CLOSED
+        if (!setupComplete.get()) return SendResult.NOT_READY
+        val payload = createToolResponseMessage(callId, name, response)
+        return sendRealtimePayload(payload, dropOnBackpressure = false)
     }
 
     fun sendVideoFrame(jpeg: ByteArray): SendResult {
@@ -355,6 +365,19 @@ internal class GeminiScreenDescriptionLiveClient(
                 listener.onSetupComplete()
                 drainPendingAfterTurn()
                 return@parse
+            }
+
+            root.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.let { calls ->
+                for (index in 0 until calls.length()) {
+                    val call = calls.optJSONObject(index) ?: continue
+                    val callId = call.optString("id").ifBlank { "bidi-$index" }
+                    val fnName = call.optString("name")
+                    val fnArgs = call.optJSONObject("args") ?: JSONObject()
+                    if (fnName.isNotBlank()) {
+                        logger.log(2, TAG, "TOOL_CALL id=$callId name=$fnName args=${fnArgs.toString().take(240)}")
+                        listener.onToolCall(callId, fnName, fnArgs)
+                    }
+                }
             }
 
             val serverContent = root.optJSONObject("serverContent") ?: return@parse
@@ -530,6 +553,7 @@ internal class GeminiScreenDescriptionLiveClient(
             voiceName: String? = null,
             proactiveVideo: Boolean = true,
             model: String = MODEL,
+            screenControlEnabled: Boolean = false,
         ): String {
             val sessionResumption = JSONObject().apply {
                 resumptionHandle?.takeIf(String::isNotBlank)?.let { put("handle", it) }
@@ -548,10 +572,14 @@ internal class GeminiScreenDescriptionLiveClient(
                     ),
                 )
             }
-            val instruction = customPrompt
-                ?.trim()
-                ?.takeIf(String::isNotBlank)
-                ?: systemInstruction(outputLanguage, proactiveVideo)
+            val instruction = if (screenControlEnabled) {
+                ScreenControlProtocol.controlSystemInstruction(outputLanguage, useNativeTools = true)
+            } else {
+                customPrompt
+                    ?.trim()
+                    ?.takeIf(String::isNotBlank)
+                    ?: systemInstruction(outputLanguage, proactiveVideo)
+            }
             val setup = JSONObject()
                 .put("model", "models/${model.ifBlank { MODEL }}")
                 .put("generationConfig", generationConfig)
@@ -576,6 +604,9 @@ internal class GeminiScreenDescriptionLiveClient(
                         .put("proactiveVideo", true),
                 )
             }
+            if (screenControlEnabled) {
+                setup.put("tools", ScreenControlProtocol.bidiToolsJson())
+            }
             return JSONObject().put("setup", setup).toString()
         }
 
@@ -587,6 +618,22 @@ internal class GeminiScreenDescriptionLiveClient(
                 .put("realtimeInput", JSONObject().put("audio", audio))
                 .toString()
         }
+
+        internal fun createToolResponseMessage(callId: String, name: String, response: JSONObject): String =
+            JSONObject()
+                .put(
+                    "toolResponse",
+                    JSONObject().put(
+                        "functionResponses",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("id", callId)
+                                .put("name", name)
+                                .put("response", response),
+                        ),
+                    ),
+                )
+                .toString()
 
         internal fun createVideoMessage(jpeg: ByteArray): String {
             val video = JSONObject()

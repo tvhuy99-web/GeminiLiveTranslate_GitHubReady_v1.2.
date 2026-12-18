@@ -572,14 +572,13 @@ internal class GeminiScreenDescriptionLiveClient(
                     ),
                 )
             }
-            val baseInstruction = customPrompt
-                ?.trim()
-                ?.takeIf(String::isNotBlank)
-                ?: systemInstruction(outputLanguage, proactiveVideo)
             val instruction = if (screenControlEnabled) {
-                ScreenControlProtocol.appendControlInstructions(baseInstruction, useNativeTools = true)
+                ScreenControlProtocol.controlSystemInstruction(outputLanguage, useNativeTools = true)
             } else {
-                baseInstruction
+                customPrompt
+                    ?.trim()
+                    ?.takeIf(String::isNotBlank)
+                    ?: systemInstruction(outputLanguage, proactiveVideo)
             }
             val setup = JSONObject()
                 .put("model", "models/${model.ifBlank { MODEL }}")

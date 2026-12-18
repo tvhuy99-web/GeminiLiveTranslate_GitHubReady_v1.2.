@@ -227,14 +227,13 @@ internal class ScreenDescriptionLiveClient(
     }
 
     private fun connectAiStudio() {
-        val basePrompt = systemPrompt
-            ?.trim()
-            ?.takeIf(String::isNotBlank)
-            ?: GeminiScreenDescriptionLiveClient.systemInstruction(outputLanguageDisplay)
         val resolvedPrompt = if (screenControlEnabled) {
-            ScreenControlProtocol.appendControlInstructions(basePrompt, useNativeTools = false)
+            ScreenControlProtocol.controlSystemInstruction(outputLanguageDisplay, useNativeTools = false)
         } else {
-            basePrompt
+            systemPrompt
+                ?.trim()
+                ?.takeIf(String::isNotBlank)
+                ?: GeminiScreenDescriptionLiveClient.systemInstruction(outputLanguageDisplay)
         }
         val backend = AiStudioWebRealtimeClient(
             targetLanguage = outputLanguageCode,

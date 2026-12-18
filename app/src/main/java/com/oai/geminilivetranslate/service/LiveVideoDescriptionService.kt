@@ -348,7 +348,7 @@ class LiveVideoDescriptionService : Service() {
                     if (!stopping.get()) failSession("Gemini Live đã đóng: $reason")
                 }
             },
-            systemPrompt = customPrompt,
+            systemPrompt = if (activeScreenControlEnabled) null else customPrompt,
             voiceName = preferences.loadScreenDescriptionVoiceName().takeIf(String::isNotBlank),
             voiceLanguage = preferences.loadScreenDescriptionVoiceLanguage(),
             proactiveVideo = preferences.loadProactiveVideoEnabled(),
@@ -357,13 +357,26 @@ class LiveVideoDescriptionService : Service() {
             screenControlEnabled = activeScreenControlEnabled,
         )
         liveClient = client
+        val effectivePromptSource = when {
+            activeScreenControlEnabled -> "screen_control_dedicated"
+            customPrompt == null -> "default"
+            else -> "custom"
+        }
+        val effectivePromptChars = if (activeScreenControlEnabled) {
+            ScreenControlProtocol.controlSystemInstruction(
+                outputLanguageDisplay,
+                useNativeTools = connectionMode != AiConnectionModeStore.MODE_AI_STUDIO,
+            ).length
+        } else {
+            customPrompt?.length ?: 0
+        }
         logger.log(
             2,
             TAG,
             "START model=$activeModel input=screen-jpeg maxFps=1 micInput=$activeMicEnabled " +
                 "audioOutput=true connectionMode=$connectionMode backend=$selectedBackend " +
-                    "promptSource=${if (customPrompt == null) "default" else "custom"} " +
-                "promptChars=${customPrompt?.length ?: 0}",
+                "screenControl=$activeScreenControlEnabled " +
+                "promptSource=$effectivePromptSource promptChars=$effectivePromptChars",
         )
         logger.log(
             2,

@@ -564,12 +564,11 @@ internal class GeminiLiveDuplexScreenClient(
             thinkingLevel: String = DEFAULT_THINKING_LEVEL,
             screenControlEnabled: Boolean = false,
         ): String {
-            val rawPrompt = customPrompt?.trim()?.takeIf(String::isNotBlank)
-                ?: GeminiScreenDescriptionLiveClient.systemInstruction(outputLanguage)
             val basePrompt = if (screenControlEnabled) {
-                ScreenControlProtocol.appendControlInstructions(rawPrompt, useNativeTools = true)
+                ScreenControlProtocol.controlSystemInstruction(outputLanguage, useNativeTools = true)
             } else {
-                rawPrompt
+                customPrompt?.trim()?.takeIf(String::isNotBlank)
+                    ?: GeminiScreenDescriptionLiveClient.systemInstruction(outputLanguage)
             }
             val safeThinking = if (thinkingLevel in setOf("low", "medium", "high")) thinkingLevel else DEFAULT_THINKING_LEVEL
             val generationConfig = JSONObject()

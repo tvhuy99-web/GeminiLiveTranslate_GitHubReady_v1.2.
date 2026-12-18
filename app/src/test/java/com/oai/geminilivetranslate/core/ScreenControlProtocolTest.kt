@@ -120,4 +120,43 @@ class ScreenControlProtocolTest {
         )
         assertTrue(duplexOn.has("tools"))
     }
+
+    @Test
+    fun screenControlReplacesCustomPromptWithDedicatedCommandsPrompt() {
+        val conflictingCustomPrompt = "LỜI NHẮC TỰ CHỈNH: Bạn chỉ được mô tả, tuyệt đối không thao tác."
+
+        val bidiOn = JSONObject(
+            GeminiScreenDescriptionLiveClient.createSetupMessage(
+                outputLanguage = "tiếng Việt",
+                customPrompt = conflictingCustomPrompt,
+                screenControlEnabled = true,
+            ),
+        ).getJSONObject("setup")
+        val bidiInstruction = bidiOn
+            .getJSONObject("systemInstruction")
+            .getJSONArray("parts")
+            .getJSONObject(0)
+            .getString("text")
+        assertFalse(bidiInstruction.contains(conflictingCustomPrompt))
+        assertTrue(bidiInstruction.contains(ScreenControlProtocol.TOOL_TAP))
+        assertTrue(bidiInstruction.contains(ScreenControlProtocol.TOOL_SWIPE))
+        assertTrue(bidiInstruction.contains(ScreenControlProtocol.TOOL_SYSTEM_ACTION))
+
+        val duplexOn = JSONObject(
+            GeminiLiveDuplexScreenClient.createInteractionMessage(
+                outputLanguage = "tiếng Việt",
+                customPrompt = conflictingCustomPrompt,
+                screenControlEnabled = true,
+            ),
+        )
+        val duplexInstruction = duplexOn.getString("system_instruction")
+        assertFalse(duplexInstruction.contains(conflictingCustomPrompt))
+        assertTrue(duplexInstruction.contains(ScreenControlProtocol.TOOL_TAP))
+        assertTrue(duplexInstruction.contains(ScreenControlProtocol.TOOL_TYPE_TEXT))
+
+        val studioInstruction = ScreenControlProtocol.controlSystemInstruction("tiếng Việt", useNativeTools = false)
+        assertTrue(studioInstruction.contains("[[TAP:x,y]]"))
+        assertTrue(studioInstruction.contains("[[SCROLL:down|up|left|right]]"))
+        assertTrue(studioInstruction.contains("[[BACK]]"))
+    }
 }

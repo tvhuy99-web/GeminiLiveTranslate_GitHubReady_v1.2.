@@ -49,9 +49,11 @@ class ApiSettingsActivity : AppCompatActivity() {
     private lateinit var providerSpinner: AccessibleSpinner
     private lateinit var geminiKeyFields: LinearLayout
     private lateinit var geminiFields: LinearLayout
+    private lateinit var aiStudioFields: LinearLayout
     private lateinit var proxyFields: LinearLayout
     private lateinit var geminiKey: EditText
     private lateinit var geminiModel: EditText
+    private lateinit var aiStudioModel: EditText
     private lateinit var proxyUrl: EditText
     private lateinit var proxyKey: EditText
     private lateinit var proxyModel: EditText
@@ -81,10 +83,12 @@ class ApiSettingsActivity : AppCompatActivity() {
     private val providerValues = listOf(
         AiApiSettingsStore.PROVIDER_GEMINI,
         AiApiSettingsStore.PROVIDER_OPENAI,
+        AiApiSettingsStore.PROVIDER_AI_STUDIO,
     )
     private val providerLabels = listOf(
-        "Google Gemini",
+        "Google Gemini (API Key)",
         "OpenAI-compatible / Proxy",
+        "Google AI Studio (Web)",
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -123,7 +127,7 @@ class ApiSettingsActivity : AppCompatActivity() {
             ViewCompat.setAccessibilityHeading(this, true)
         })
 
-        root.addView(label("Chế độ kết nối Gemini Live"))
+        root.addView(label("Chế độ kết nối (Live & Chép lời cố định)"))
         connectionModeSpinner = AccessibleSpinner(this).apply {
             adapter = ArrayAdapter(
                 this@ApiSettingsActivity,
@@ -155,28 +159,39 @@ class ApiSettingsActivity : AppCompatActivity() {
         geminiKeyFields.addView(geminiKey)
         root.addView(geminiKeyFields)
 
-        root.addView(label("Nhà cung cấp dịch phụ đề và mô tả video"))
+        root.addView(label("Nhà cung cấp văn bản & phân tích (Dịch phụ đề, Mô tả video)"))
         providerSpinner = AccessibleSpinner(this).apply {
             adapter = ArrayAdapter(
                 this@ApiSettingsActivity,
                 android.R.layout.simple_spinner_item,
                 providerLabels,
             ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-            contentDescription = "Chọn nhà cung cấp dịch phụ đề và mô tả video"
+            contentDescription = "Chọn nhà cung cấp cho dịch phụ đề và mô tả video: Google Gemini API Key, Proxy hoặc Google AI Studio Web"
             minimumHeight = dp(48)
         }
         root.addView(providerSpinner)
 
         geminiFields = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         geminiFields.addView(modelRow(
-            title = "Model Gemini",
+            title = "Model Gemini (API Key)",
             onLoad = { fetchModels(AiApiSettingsStore.PROVIDER_GEMINI) },
         ))
         geminiModel = edit("Ví dụ: gemini-3.7-flash").apply {
-            contentDescription = "Model Gemini"
+            contentDescription = "Model Gemini API Key"
         }
         geminiFields.addView(geminiModel)
         root.addView(geminiFields)
+
+        aiStudioFields = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        aiStudioFields.addView(modelRow(
+            title = "Model Google AI Studio (Web)",
+            onLoad = { fetchModels(AiApiSettingsStore.PROVIDER_AI_STUDIO) },
+        ))
+        aiStudioModel = edit("Ví dụ: gemini-4-hydrogen").apply {
+            contentDescription = "Model Google AI Studio Web"
+        }
+        aiStudioFields.addView(aiStudioModel)
+        root.addView(aiStudioFields)
 
         proxyFields = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         proxyFields.addView(label("OpenAI-compatible URL"))
@@ -312,10 +327,11 @@ class ApiSettingsActivity : AppCompatActivity() {
             if (connectionMode == AiConnectionModeStore.MODE_AI_STUDIO) 1 else 0,
         )
         providerSpinner.setSelection(
-            if (settings.provider == AiApiSettingsStore.PROVIDER_OPENAI) 1 else 0
+            providerValues.indexOf(settings.provider).takeIf { it >= 0 } ?: 0
         )
         geminiKey.setText(secretState.keys.joinToString("\n"))
         geminiModel.setText(settings.geminiModel)
+        aiStudioModel.setText(settings.aiStudioModel)
         proxyUrl.setText(settings.proxyUrl)
         proxyKey.setText(secretState.proxyKey.orEmpty())
         proxyModel.setText(settings.proxyModel)
@@ -345,7 +361,9 @@ class ApiSettingsActivity : AppCompatActivity() {
         val temperatureValue = temperatureInput.text.toString().trim().toDoubleOrNull()
         val reconnectRetriesValue = reconnectRetriesInput.text.toString().trim().toIntOrNull()
 
-        val invalidGeminiKey = if (connectionMode == AiConnectionModeStore.MODE_API_KEY) {
+        val usesGeminiApiKey = connectionMode == AiConnectionModeStore.MODE_API_KEY ||
+            provider == AiApiSettingsStore.PROVIDER_GEMINI
+        val invalidGeminiKey = if (usesGeminiApiKey) {
             geminiValues.firstOrNull { it.length < 20 || it.any(Char::isWhitespace) }
         } else null
         if (invalidGeminiKey != null) {
@@ -372,7 +390,7 @@ class ApiSettingsActivity : AppCompatActivity() {
         val previousGeminiKeys = keys.load().keys
         val previousConnectionMode = AiConnectionModeStore(this).load()
         runCatching {
-            if (connectionMode == AiConnectionModeStore.MODE_API_KEY) {
+            if (usesGeminiApiKey) {
                 keys.setGeminiKeys(geminiValues)
             }
             keys.setProxyKey(proxyValue)
@@ -388,6 +406,7 @@ class ApiSettingsActivity : AppCompatActivity() {
                 AiApiSettings(
                     provider = provider,
                     geminiModel = geminiModel.text.toString(),
+                    aiStudioModel = aiStudioModel.text.toString(),
                     proxyUrl = proxyUrlValue,
                     proxyModel = proxyModel.text.toString(),
                     streamingEnabled = streamingSwitch.isChecked,
@@ -413,7 +432,7 @@ class ApiSettingsActivity : AppCompatActivity() {
             logger.log(
                 2,
                 "ApiSettings",
-                "Đã lưu connectionMode=$connectionMode connectionChanged=$connectionChanged provider=$provider streaming=${streamingSwitch.isChecked} autoReconnect=${autoReconnectSwitch.isChecked} reconnectRetries=$reconnectRetriesValue timeoutMs=$timeoutValue proxyTemperature=$temperatureValue geminiModel=${geminiModel.text.toString().trim()} proxyModel=${proxyModel.text.toString().trim()} geminiKeyCount=${currentGeminiKeys.size} geminiKeysChanged=${previousGeminiKeys != currentGeminiKeys} models={${AiFunctionModelCatalog.summary(store.load())}}",
+                "Đã lưu connectionMode=$connectionMode connectionChanged=$connectionChanged provider=$provider streaming=${streamingSwitch.isChecked} autoReconnect=${autoReconnectSwitch.isChecked} reconnectRetries=$reconnectRetriesValue timeoutMs=$timeoutValue proxyTemperature=$temperatureValue geminiModel=${geminiModel.text.toString().trim()} aiStudioModel=${aiStudioModel.text.toString().trim()} proxyModel=${proxyModel.text.toString().trim()} geminiKeyCount=${currentGeminiKeys.size} geminiKeysChanged=${previousGeminiKeys != currentGeminiKeys} models={${AiFunctionModelCatalog.summary(store.load())}}",
             )
             toast("Đã lưu thiết lập API")
             finish()
@@ -424,24 +443,28 @@ class ApiSettingsActivity : AppCompatActivity() {
     }
 
     private fun fetchModels(provider: String) {
-        if (provider == AiApiSettingsStore.PROVIDER_GEMINI) {
-            fetchGeminiModelsWebFirst()
-            return
+        when (provider) {
+            AiApiSettingsStore.PROVIDER_AI_STUDIO -> fetchAiStudioModelsWeb()
+            AiApiSettingsStore.PROVIDER_GEMINI -> fetchModelsFromApi(
+                provider = AiApiSettingsStore.PROVIDER_GEMINI,
+                keyValue = geminiKeysFromUi().firstOrNull().orEmpty(),
+                proxyUrlValue = "",
+                sourceLabel = "Gemini API",
+            )
+            else -> fetchModelsFromApi(
+                provider = provider,
+                keyValue = proxyKey.text.toString().trim(),
+                proxyUrlValue = proxyUrl.text.toString().trim(),
+                sourceLabel = "OpenAI-compatible API",
+            )
         }
-        fetchModelsFromApi(
-            provider = provider,
-            keyValue = proxyKey.text.toString().trim(),
-            proxyUrlValue = proxyUrl.text.toString().trim(),
-            sourceLabel = "OpenAI-compatible API",
-        )
     }
 
-    private fun fetchGeminiModelsWebFirst() {
-        val fallbackKey = geminiKeysFromUi().firstOrNull().orEmpty()
+    private fun fetchAiStudioModelsWeb() {
         modelCatalogLoader?.cancel()
         val loader = AiStudioModelCatalogLoader(this, logger)
         modelCatalogLoader = loader
-        toast("Đang tải danh sách model từ AI Studio...")
+        toast("Đang tải danh sách model từ Google AI Studio (Web)...")
         loader.load { models, error ->
             if (modelCatalogLoader === loader) modelCatalogLoader = null
             if (isFinishing || isDestroyed) return@load
@@ -451,24 +474,14 @@ class ApiSettingsActivity : AppCompatActivity() {
                     "ApiSettings",
                     "R34_VIDEO_MODEL_LIST source=ai-studio-web count=${models.size}",
                 )
-                showModelDialog(models, geminiModel, "AI Studio")
+                showModelDialog(models, aiStudioModel, "Google AI Studio (Web)")
             } else {
                 logger.log(
                     1,
                     "ApiSettings",
-                    "R34_VIDEO_MODEL_LIST_WEB_FAILED error=${error.take(240)} fallbackApiKey=${fallbackKey.isNotBlank()}",
+                    "R34_VIDEO_MODEL_LIST_WEB_FAILED error=${error.take(240)}",
                 )
-                if (fallbackKey.isBlank()) {
-                    toast("AI Studio chưa trả được danh sách model và chưa có Gemini API Key để dùng phương án dự phòng")
-                } else {
-                    toast("AI Studio chưa trả danh sách. Đang thử Gemini API...")
-                    fetchModelsFromApi(
-                        provider = AiApiSettingsStore.PROVIDER_GEMINI,
-                        keyValue = fallbackKey,
-                        proxyUrlValue = "",
-                        sourceLabel = "Gemini API dự phòng",
-                    )
-                }
+                toast("Google AI Studio (Web) chưa trả được danh sách model. Hãy kiểm tra phiên đăng nhập AI Studio")
             }
         }
     }
@@ -512,14 +525,13 @@ class ApiSettingsActivity : AppCompatActivity() {
 
     private fun testConnection() {
         val connectionMode = currentConnectionMode()
-        if (connectionMode == AiConnectionModeStore.MODE_AI_STUDIO) {
+        val provider = currentProvider()
+        if (provider == AiApiSettingsStore.PROVIDER_AI_STUDIO) {
             logger.log(2, "ApiSettings", "KIỂM TRA KẾT NỐI chuyển sang quản lý phiên AI Studio")
             toast("Hãy kiểm tra phiên đăng nhập AI Studio trong màn hình tài khoản")
             startActivity(Intent(this, AiStudioAccountActivity::class.java))
             return
         }
-
-        val provider = currentProvider()
         val geminiValues = geminiKeysFromUi()
         val keyValue = if (provider == AiApiSettingsStore.PROVIDER_GEMINI) {
             ""
@@ -737,16 +749,24 @@ class ApiSettingsActivity : AppCompatActivity() {
         }
 
     private fun refreshConnectionModeFields() {
-        val mode = currentConnectionMode()
-        val aiStudio = mode == AiConnectionModeStore.MODE_AI_STUDIO
-        accountButton.isVisible = aiStudio
-        geminiKeyFields.isVisible = !aiStudio
+        refreshSharedAuthFields()
     }
 
     private fun refreshProviderFields() {
-        val gemini = currentProvider() == AiApiSettingsStore.PROVIDER_GEMINI
-        geminiFields.isVisible = gemini
-        proxyFields.isVisible = !gemini
+        val provider = currentProvider()
+        geminiFields.isVisible = provider == AiApiSettingsStore.PROVIDER_GEMINI
+        proxyFields.isVisible = provider == AiApiSettingsStore.PROVIDER_OPENAI
+        aiStudioFields.isVisible = provider == AiApiSettingsStore.PROVIDER_AI_STUDIO
+        refreshSharedAuthFields()
+    }
+
+    private fun refreshSharedAuthFields() {
+        val mode = currentConnectionMode()
+        val provider = currentProvider()
+        accountButton.isVisible =
+            mode == AiConnectionModeStore.MODE_AI_STUDIO || provider == AiApiSettingsStore.PROVIDER_AI_STUDIO
+        geminiKeyFields.isVisible =
+            mode == AiConnectionModeStore.MODE_API_KEY || provider == AiApiSettingsStore.PROVIDER_GEMINI
     }
 
     private fun modelRow(title: String, onLoad: () -> Unit): View =

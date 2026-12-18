@@ -43,6 +43,7 @@ import com.oai.geminilivetranslate.core.SubtitleStore
 import com.oai.geminilivetranslate.core.TimelineWavMixer
 import com.oai.geminilivetranslate.core.WavWriter
 import com.oai.geminilivetranslate.network.AiStudioFileTranscribeClient
+import com.oai.geminilivetranslate.network.AiStudioSubtitleTranslationClient
 import com.oai.geminilivetranslate.network.AiStudioVideoDescriptionClient
 import com.oai.geminilivetranslate.network.GeminiApiErrorClassifier
 import com.oai.geminilivetranslate.network.GeminiFileTranscribeClient
@@ -105,6 +106,7 @@ class TranslationService : LifecycleService() {
     private var sourceJob: Job? = null
     @Volatile private var videoDescriptionClient: GeminiVideoDescriptionClient? = null
     @Volatile private var aiStudioVideoDescriptionClient: AiStudioVideoDescriptionClient? = null
+    @Volatile private var aiStudioSubtitleTranslationClient: AiStudioSubtitleTranslationClient? = null
     @Volatile private var aiStudioFileTranscribeClient: AiStudioFileTranscribeClient? = null
     @Volatile private var proxyVideoDescriptionClient: OpenAiCompatibleVideoDescriptionClient? = null
     @Volatile private var transcribeFileViaLive = false
@@ -322,13 +324,18 @@ class TranslationService : LifecycleService() {
         val aiStudioMode = connectionMode == AiConnectionModeStore.MODE_AI_STUDIO
         val useProxyVideoDescription =
             isVideoDescriptionMode() && aiApi.provider == AiApiSettingsStore.PROVIDER_OPENAI
-        val apiKey = if (useProxyVideoDescription) null else keyStore.currentGeminiKey()
+        val needsGeminiApiKey = if (isVideoDescriptionMode()) {
+            aiApi.provider == AiApiSettingsStore.PROVIDER_GEMINI
+        } else {
+            !aiStudioMode
+        }
+        val apiKey = keyStore.currentGeminiKey()
         if (useProxyVideoDescription) {
             if (aiApi.proxyModel.isBlank()) {
                 updateError("Chưa chọn model OpenAI-compatible")
                 return
             }
-        } else if (!aiStudioMode && apiKey.isNullOrBlank()) {
+        } else if (needsGeminiApiKey && apiKey.isNullOrBlank()) {
             updateError("Chưa có Gemini API Key")
             return
         }
@@ -341,7 +348,7 @@ class TranslationService : LifecycleService() {
         logger.log(
             2,
             "BackendRoute",
-            "START connectionMode=$connectionMode processing=$processingMode source=$mode apiKeyRequired=${!aiStudioMode && !useProxyVideoDescription} liveFileTranscribe=$useLiveFileTranscribe fileTranscribeBackend=${if (aiStudioMode && isTranscribeMode() && mode == SourceMode.FILE) "aistudio-file" else "default"} videoProvider=${aiApi.provider}",
+            "START connectionMode=$connectionMode processing=$processingMode source=$mode apiKeyRequired=$needsGeminiApiKey liveFileTranscribe=$useLiveFileTranscribe fileTranscribeBackend=${if (aiStudioMode && isTranscribeMode() && mode == SourceMode.FILE) "aistudio-file" else "default"} videoProvider=${aiApi.provider}",
         )
         if (mode == SourceMode.FILE && selectedUri == null) {
             updateError(if (isVideoDescriptionMode()) "Chưa chọn video" else "Chưa chọn tệp âm thanh/video")
@@ -814,29 +821,37 @@ class TranslationService : LifecycleService() {
             return
         }
 
-        val route = try {
-            SubtitleRoute(AiApiSettingsStore(this).load())
-        } catch (error: IllegalArgumentException) {
-            updateState { it.copy(status = error.message ?: "Cấu hình dịch phụ đề không hợp lệ") }
-            return
+        val apiSettings = AiApiSettingsStore(this).load()
+        val useAiStudioWeb = apiSettings.provider == AiApiSettingsStore.PROVIDER_AI_STUDIO
+        val route = if (useAiStudioWeb) {
+            null
+        } else {
+            try {
+                SubtitleRoute(apiSettings)
+            } catch (error: IllegalArgumentException) {
+                updateState { it.copy(status = error.message ?: "Cấu hình dịch phụ đề không hợp lệ") }
+                return
+            }
         }
-        if (!route.proxy && keyStore.orderedGeminiKeys().isEmpty()) {
+        if (route != null && !route.proxy && keyStore.orderedGeminiKeys().isEmpty()) {
             updateState { it.copy(status = "Chưa có Gemini API Key để dịch phụ đề") }
             return
         }
 
+        val providerLabel = if (useAiStudioWeb) "Google AI Studio (Web)" else route!!.provider
+        val modelLabel = if (useAiStudioWeb) apiSettings.aiStudioModel else route!!.model
         val sourceSignature = subtitleSignature(sourceCues)
         val sourceChars = sourceCues.sumOf { it.text.length }
         val startedAt = SystemClock.elapsedRealtime()
         logger.log(
             2,
             "SubtitleTranslate",
-            "Bắt đầu tác vụ UI provider=${route.provider} model=${route.model} cues=${sourceCues.size} chars=$sourceChars signature=$sourceSignature",
+            "Bắt đầu tác vụ UI provider=$providerLabel model=$modelLabel cues=${sourceCues.size} chars=$sourceChars signature=$sourceSignature",
         )
         DiagnosticContext.updateAll(
             mapOf(
-                "subtitleTranslate.provider" to route.provider,
-                "subtitleTranslate.model" to route.model,
+                "subtitleTranslate.provider" to providerLabel,
+                "subtitleTranslate.model" to modelLabel,
                 "subtitleTranslate.cues" to sourceCues.size,
                 "subtitleTranslate.sourceChars" to sourceChars,
                 "subtitleTranslate.sourceSignature" to sourceSignature,
@@ -845,37 +860,59 @@ class TranslationService : LifecycleService() {
         )
         updateState {
             it.copy(
-                status = "Đang dịch phụ đề sang tiếng Việt...",
+                status = if (useAiStudioWeb) "Đang mở AI Studio để dịch phụ đề sang tiếng Việt..." else "Đang dịch phụ đề sang tiếng Việt...",
                 subtitleTranslationInProgress = true,
                 subtitleShowingVietnamese = false,
             )
         }
 
         ensureStartedForSubtitleTranslation()
+        aiStudioSubtitleTranslationClient?.cancel()
+        aiStudioSubtitleTranslationClient = null
         subtitleTranslationJob?.cancel()
         subtitleTranslationJob = serviceScope.launch(Dispatchers.IO) {
             try {
-                fun translate(key: String): SubtitleTranslationClient.Result {
-                    val client = SubtitleTranslationClient(
-                        route = route,
-                        apiKey = key,
+                val result = if (useAiStudioWeb) {
+                    val webClient = AiStudioSubtitleTranslationClient(
+                        context = this@TranslationService,
                         logger = logger,
-                        includeTranscriptInLogs = settings.logIncludeTranscript,
+                        includeOutputInLogs = settings.logIncludeTranscript,
+                        model = apiSettings.aiStudioModel,
+                        requestTimeoutMs = apiSettings.requestTimeoutMs,
                     )
-                    return try {
-                        client.translate(sourceCues)
+                    aiStudioSubtitleTranslationClient = webClient
+                    try {
+                        webClient.translate(sourceCues)
                     } finally {
-                        client.close()
-                    }
-                }
-                val result = if (route.proxy) {
-                    translate(keyStore.load().proxyKey.orEmpty())
-                } else {
-                    runWithGeminiKeyFailover("dịch phụ đề") { candidateKey, keyIndex, keyCount ->
-                        if (keyIndex > 0) {
-                            updateState { it.copy(status = "Đang thử API Key ${keyIndex + 1}/$keyCount để dịch phụ đề...") }
+                        webClient.close()
+                        if (aiStudioSubtitleTranslationClient === webClient) {
+                            aiStudioSubtitleTranslationClient = null
                         }
-                        translate(candidateKey)
+                    }
+                } else {
+                    val activeRoute = route!!
+                    fun translate(key: String): SubtitleTranslationClient.Result {
+                        val client = SubtitleTranslationClient(
+                            route = activeRoute,
+                            apiKey = key,
+                            logger = logger,
+                            includeTranscriptInLogs = settings.logIncludeTranscript,
+                        )
+                        return try {
+                            client.translate(sourceCues)
+                        } finally {
+                            client.close()
+                        }
+                    }
+                    if (activeRoute.proxy) {
+                        translate(keyStore.load().proxyKey.orEmpty())
+                    } else {
+                        runWithGeminiKeyFailover("dịch phụ đề") { candidateKey, keyIndex, keyCount ->
+                            if (keyIndex > 0) {
+                                updateState { it.copy(status = "Đang thử API Key ${keyIndex + 1}/$keyCount để dịch phụ đề...") }
+                            }
+                            translate(candidateKey)
+                        }
                     }
                 }
                 if (!isActive) return@launch
@@ -992,6 +1029,8 @@ class TranslationService : LifecycleService() {
     }
 
     private fun stopSubtitleTranslation(message: String) {
+        aiStudioSubtitleTranslationClient?.cancel()
+        aiStudioSubtitleTranslationClient = null
         subtitleTranslationJob?.cancel()
         subtitleTranslationJob = null
         updateState {
@@ -1664,12 +1703,12 @@ class TranslationService : LifecycleService() {
                         proxy.close()
                         if (proxyVideoDescriptionClient === proxy) proxyVideoDescriptionClient = null
                     }
-                } else if (AiStudioLiveBackendPolicy.preferAiStudio(this@TranslationService)) {
+                } else if (aiApi.provider == AiApiSettingsStore.PROVIDER_AI_STUDIO) {
                     val aiStudio = AiStudioVideoDescriptionClient(
                         context = this@TranslationService,
                         logger = logger,
                         includeOutputInLogs = settings.logIncludeTranscript,
-                        model = aiApi.geminiModel,
+                        model = aiApi.aiStudioModel,
                         timelinePromptTemplate = aiApi.timelinePrompt,
                         summaryPromptTemplate = aiApi.summaryPrompt,
                         requestTimeoutMs = aiApi.requestTimeoutMs,
@@ -2828,10 +2867,10 @@ class TranslationService : LifecycleService() {
     private fun activeModelName(): String = when {
         isVideoDescriptionMode() -> {
             val api = AiApiSettingsStore(this).load()
-            if (api.provider == AiApiSettingsStore.PROVIDER_OPENAI) {
-                api.proxyModel.ifBlank { "openai-compatible" }
-            } else {
-                api.geminiModel
+            when (api.provider) {
+                AiApiSettingsStore.PROVIDER_OPENAI -> api.proxyModel.ifBlank { "openai-compatible" }
+                AiApiSettingsStore.PROVIDER_AI_STUDIO -> api.aiStudioModel
+                else -> api.geminiModel
             }
         }
         isTranscribeMode() && currentMode == SourceMode.FILE -> AppPreferences.TRANSCRIBE_FILE_MODEL
@@ -2845,6 +2884,8 @@ class TranslationService : LifecycleService() {
     private fun formatFileSpeed(): String = String.format(Locale.US, "%.1f", filePlaybackSpeed)
 
     override fun onDestroy() {
+        aiStudioSubtitleTranslationClient?.cancel()
+        aiStudioSubtitleTranslationClient = null
         if (_state.value.running) stopTranslation("Dịch vụ đã dừng")
         historySaveJob?.cancel()
         historySaveJob = null

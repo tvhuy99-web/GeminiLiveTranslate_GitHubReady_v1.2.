@@ -246,7 +246,7 @@ internal class SubtitleTranslationClient(
         }
     }
 
-    private fun parseAndValidate(
+    internal fun parseAndValidate(
         outputText: String,
         source: List<SubtitleStore.Cue>,
     ): List<Item> {
@@ -305,7 +305,7 @@ internal class SubtitleTranslationClient(
         }
     }
 
-    private fun buildSchema(): JSONObject =
+    internal fun buildSchema(): JSONObject =
         JSONObject()
             .put("type", "object")
             .put(
@@ -342,7 +342,7 @@ internal class SubtitleTranslationClient(
             .put("required", JSONArray().put("translations"))
             .put("additionalProperties", false)
 
-    private fun buildPrompt(payload: JSONArray): String = """
+    internal fun buildPrompt(payload: JSONArray): String = """
 Bạn là một biên dịch viên phụ đề chuyên nghiệp.
 
 Nhiệm vụ của bạn là dịch toàn bộ nội dung phụ đề được cung cấp sang tiếng Việt tự nhiên, chính xác và phù hợp với ngữ cảnh của toàn bộ cuộc hội thoại.
@@ -393,6 +393,125 @@ ${payload}
     companion object {
         private const val TAG = "SubtitleTranslate"
         private const val MAX_ATTEMPTS = 2
+
+        internal fun buildCuesPayload(cues: List<SubtitleStore.Cue>): JSONArray = JSONArray().apply {
+            cues.forEach { cue ->
+                put(
+                    JSONObject()
+                        .put("id", cue.index)
+                        .put("text", cue.text),
+                )
+            }
+        }
+
+        internal fun buildSchemaStatic(): JSONObject =
+            JSONObject()
+                .put("type", "object")
+                .put(
+                    "properties",
+                    JSONObject().put(
+                        "translations",
+                        JSONObject()
+                            .put("type", "array")
+                            .put(
+                                "items",
+                                JSONObject()
+                                    .put("type", "object")
+                                    .put(
+                                        "properties",
+                                        JSONObject()
+                                            .put(
+                                                "id",
+                                                JSONObject()
+                                                    .put("type", "integer")
+                                                    .put("description", "ID gốc của mục phụ đề; phải giữ nguyên."),
+                                            )
+                                            .put(
+                                                "text",
+                                                JSONObject()
+                                                    .put("type", "string")
+                                                    .put("description", "Bản dịch tiếng Việt của text tương ứng."),
+                                            ),
+                                    )
+                                    .put("required", JSONArray().put("id").put("text"))
+                                    .put("additionalProperties", false),
+                            ),
+                    ),
+                )
+                .put("required", JSONArray().put("translations"))
+                .put("additionalProperties", false)
+
+        internal fun parseAndValidateStatic(
+            outputText: String,
+            source: List<SubtitleStore.Cue>,
+            logger: SessionLogger,
+        ): List<Item> {
+            val cleaned = outputText.trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            val start = cleaned.indexOf('{')
+            val end = cleaned.lastIndexOf('}')
+            val jsonStr = if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
+            val parsed = JSONObject(jsonStr)
+            val translations = parsed.optJSONArray("translations")
+                ?: error("Kết quả thiếu trường translations")
+
+            val expectedById = source.associateBy { it.index }
+            val resultById = LinkedHashMap<Int, String>()
+            val duplicateIds = ArrayList<Int>()
+            val unknownIds = ArrayList<Int>()
+            val blankIds = ArrayList<Int>()
+
+            for (i in 0 until translations.length()) {
+                val item = translations.optJSONObject(i)
+                    ?: error("translations[$i] không phải object")
+                val id = item.optInt("id", Int.MIN_VALUE)
+                val text = item.optString("text").trim()
+                if (id !in expectedById) {
+                    unknownIds += id
+                    continue
+                }
+                if (resultById.containsKey(id)) {
+                    duplicateIds += id
+                    continue
+                }
+                if (expectedById.getValue(id).text.isNotBlank() && text.isBlank()) {
+                    blankIds += id
+                }
+                resultById[id] = text
+            }
+
+            val missingIds = expectedById.keys.filterNot(resultById::containsKey)
+            val valid = translations.length() == source.size &&
+                duplicateIds.isEmpty() &&
+                unknownIds.isEmpty() &&
+                missingIds.isEmpty() &&
+                blankIds.isEmpty()
+
+            fun compact(ids: List<Int>): String =
+                if (ids.isEmpty()) "none" else ids.take(20).joinToString(",") +
+                    if (ids.size > 20) "...(+${ids.size - 20})" else ""
+
+            logger.log(
+                if (valid) 2 else 1,
+                TAG,
+                "Validate structured output expected=${source.size} returned=${translations.length()} unique=${resultById.size} missing=${missingIds.size} duplicate=${duplicateIds.size} unknown=${unknownIds.size} blank=${blankIds.size} missingIds=${compact(missingIds)} duplicateIds=${compact(duplicateIds)} unknownIds=${compact(unknownIds)} blankIds=${compact(blankIds)}",
+            )
+
+            if (resultById.isEmpty()) {
+                error("AI không trả bản dịch hợp lệ nào")
+            }
+            if (!valid) {
+                logger.log(1, TAG, "Chấp nhận bản dịch phụ đề nới lỏng: thiếu/trống sẽ giữ tạm câu gốc")
+            }
+
+            return source.map { cue ->
+                val translated = resultById[cue.index]?.takeIf(String::isNotBlank)
+                Item(cue.index, translated ?: cue.text)
+            }
+        }
         private const val MAX_POLLS = 120
         private const val POLL_INTERVAL_MS = 1_000L
     }

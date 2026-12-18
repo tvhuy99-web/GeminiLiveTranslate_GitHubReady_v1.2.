@@ -7,9 +7,11 @@ object AiFunctionModelCatalog {
             "fileTranscribe=${AppPreferences.TRANSCRIBE_FILE_MODEL}"
 
     fun summary(settings: AiApiSettings): String {
-        val model = if (settings.provider == AiApiSettingsStore.PROVIDER_OPENAI) {
-            settings.proxyModel.ifBlank { "unset" }
-        } else settings.geminiModel
+        val model = when (settings.provider) {
+            AiApiSettingsStore.PROVIDER_OPENAI -> settings.proxyModel.ifBlank { "unset" }
+            AiApiSettingsStore.PROVIDER_AI_STUDIO -> settings.aiStudioModel
+            else -> settings.geminiModel
+        }
         return "${summary()} provider=${settings.provider} subtitleTranslate=$model videoDescription=$model"
     }
 }

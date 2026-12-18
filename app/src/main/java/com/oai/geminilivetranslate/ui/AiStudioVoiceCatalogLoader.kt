@@ -36,6 +36,7 @@ internal class AiStudioVoiceCatalogLoader(
     private var discoveryStarted = false
     private var lastCount = 0
     private var stableHits = 0
+    private var scansAfterVoiceOpen = 0
 
     @SuppressLint("SetJavaScriptEnabled")
     fun load(model: String, onDone: (List<GeminiVoiceOption>, String) -> Unit) {
@@ -173,8 +174,9 @@ internal class AiStudioVoiceCatalogLoader(
                 lastCount = voices.size
                 stableHits = 0
             }
+            if (openedVoice) scansAfterVoiceOpen++
             val enoughLarge = voices.size >= 100 && stableHits >= 1
-            val enoughAfterOpen = openedVoice && voices.size >= 5 && stableHits >= 1
+            val enoughAfterOpen = scansAfterVoiceOpen >= 3 && voices.size >= 5 && stableHits >= 1
             if (enoughLarge || enoughAfterOpen) {
                 finish(voices, "", netHits, domHits)
             } else if (attempt < MAX_SCANS - 1) {
@@ -234,6 +236,7 @@ internal class AiStudioVoiceCatalogLoader(
         discoveryStarted = false
         lastCount = 0
         stableHits = 0
+        scansAfterVoiceOpen = 0
         runCatching { view?.stopLoading() }
         runCatching { (view?.parent as? ViewGroup)?.removeView(view) }
         runCatching { (container?.parent as? ViewGroup)?.removeView(container) }
@@ -257,8 +260,8 @@ internal class AiStudioVoiceCatalogLoader(
     companion object {
         private const val TAG = "VoiceCatalog"
         private const val AI_STUDIO_ORIGIN = "https://aistudio.google.com"
-        private const val TIMEOUT_MS = 18_000L
-        private const val MAX_SCANS = 8
+        private const val TIMEOUT_MS = 22_000L
+        private const val MAX_SCANS = 10
 
         private val cache = ConcurrentHashMap<String, List<GeminiVoiceOption>>()
         private val REGIONAL_ID_REGEX = Regex("^[a-z]{2,3}-[a-z]{2,4}-[a-z0-9_-]{2,}$", RegexOption.IGNORE_CASE)
@@ -430,7 +433,7 @@ internal class AiStudioVoiceCatalogLoader(
 
   function maybeParsePayload(url,text){
     try{
-      if(!text||text.length<40||text.length>5000000)return;
+      if(!text||text.length<40||text.length>15000000)return;
       const u=String(url||'').toLowerCase();
       const urlHit=/voice|speech|tts|speaker|catalog|listvoices|list_voices/.test(u);
       const bodyHit=urlHit||text.indexOf('Fola')>=0||text.indexOf('Puck')>=0||text.indexOf('Charon')>=0||text.indexOf('vi-vn-')>=0||text.indexOf('en-us-')>=0||text.indexOf('prebuiltVoice')>=0||text.indexOf('voiceName')>=0;
@@ -439,7 +442,7 @@ internal class AiStudioVoiceCatalogLoader(
       if(cleaned.indexOf(")]}'")===0)cleaned=cleaned.slice(4).trim();
       if(!(cleaned[0]==='{'||cleaned[0]==='['))return;
       const parsed=JSON.parse(cleaned);
-      extractFromTree(parsed,0,{n:60000});
+      extractFromTree(parsed,0,{n:150000});
     }catch(_){}
   }
 

@@ -277,16 +277,45 @@ object AiStudioWebSessionR17ProductionBootstrap {
     }
     return el;
   }
+  function isInsideSelectTrigger(el){
+    try{
+      if(el.closest&&el.closest('mat-select,select,[role="combobox"],.mat-mdc-select-trigger,.select-tooltip-wrapper'))return true;
+    }catch(_){}
+    const cls=attr(el,'class').toLowerCase();
+    return /select-tooltip-wrapper|mat-mdc-select-value|mat-mdc-select-min-line|mat-mdc-select-trigger/.test(cls);
+  }
   function findVoiceOption(snapshot,voice){
     const rx=voiceWordRegex(voice);
     const lowerVoice=String(voice||'').trim().toLowerCase();
     let best=null;
     const pool=snapshot.all||snapshot.interactive;
+    if(state.voiceDropdownOpened){
+      for(let i=0;i<pool.length;i++){
+        const btn=pool[i];
+        if(tag(btn)!=='BUTTON'||!isVisibleEl(btn))continue;
+        const bl=label(btn);
+        if(!/play.?voice.?sample/.test(bl)||/play.?current.?voice/.test(bl))continue;
+        let row=btn.parentElement;
+        for(let d=0;d<4&&row&&row!==document.body;d++,row=row.parentElement){
+          if(isInsideSelectTrigger(row))break;
+          let rh=0;try{rh=row.getBoundingClientRect().height||0;}catch(_){}
+          if(rh<=0||rh>170)continue;
+          const rawTxt=safeText(row.textContent||'',180).toLowerCase();
+          const txt=rawTxt.replace(/play_arrow|play voice sample|play current voice sample/g,'').replace(/\s+/g,' ').trim();
+          if(!txt||txt.length>140||!rx.test(txt))continue;
+          const sc=260+(txt===lowerVoice?40:0)+(rh<=100?20:0);
+          if(!best||sc>best.score)best={el:row,score:sc,label:txt.slice(0,80)};
+          break;
+        }
+      }
+      if(best)return best;
+    }
     for(let i=0;i<pool.length;i++){
       const el=pool[i];
       if(!isVisibleEl(el))continue;
       const t=tag(el),r=role(el);
       if(t==='INPUT'||t==='TEXTAREA'||t==='SELECT'||t==='MAT-SELECT'||r==='combobox')continue;
+      if(isInsideSelectTrigger(el))continue;
       if(el.disabled||attr(el,'aria-disabled')==='true')continue;
       const rawLabel=label(el);
       if(/voice_selection|play.?current.?voice|play.?voice.?sample|play_arrow/.test(rawLabel)&&t==='BUTTON')continue;
@@ -303,7 +332,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
       let rectH=0;try{rectH=el.getBoundingClientRect().height||0;}catch(_){}
       if(rectH>160)continue;
       const target=isStd?el:clickableVoiceRow(el);
-      if(!target||tag(target)==='MAT-SELECT'||role(target)==='combobox')continue;
+      if(!target||tag(target)==='MAT-SELECT'||role(target)==='combobox'||isInsideSelectTrigger(target))continue;
       if(/voice_selection|play.?current.?voice|play.?voice.?sample/.test(label(target))&&tag(target)==='BUTTON')continue;
       let sc=isStd?130:70;
       if(t==='MAT-OPTION'||r==='option'||t==='MAT-LIST-OPTION')sc+=50;

@@ -47,6 +47,7 @@ class LiveVideoDescriptionService : Service() {
     private var frameCapture: ScreenFrameCapture? = null
     private var cameraCapture: CameraFrameCapture? = null
     private var activeUseCamera: Boolean = false
+    private var actions: com.oai.geminilivetranslate.actions.VoiceActions? = null
     private var liveClient: ScreenDescriptionLiveClient? = null
     private var outputPlayer: StreamingPcmPlayer? = null
     private var micRecord: AudioRecord? = null
@@ -173,6 +174,13 @@ class LiveVideoDescriptionService : Service() {
         }
         outputPlayer = player
 
+        val controls = if (Build.VERSION.SDK_INT >= 30 && !useCamera && activeMicEnabled &&
+            preferences.voiceActionsEnabled() && connectionMode == AiConnectionModeStore.MODE_API_KEY) {
+            com.oai.geminilivetranslate.actions.ScreenGestureService.connected?.let {
+                com.oai.geminilivetranslate.actions.VoiceActions(it)
+            }
+        } else null
+        actions = controls
         val dispatchFrame: (ByteArray) -> Unit = { jpeg ->
             val seq = frameDispatchSeq.incrementAndGet()
             val clientSnapshot = liveClient
@@ -186,6 +194,7 @@ class LiveVideoDescriptionService : Service() {
                 )
             }
             val result = clientSnapshot?.sendVideoFrame(jpeg, diagnosticFrameId = seq)
+            controls?.offer(jpeg)
             if (trace || result == ScreenDescriptionLiveClient.SendResult.NOT_READY || result == null) {
                 logger.log(
                     if (result == ScreenDescriptionLiveClient.SendResult.NOT_READY || result == null) 1 else 3,
@@ -269,7 +278,7 @@ class LiveVideoDescriptionService : Service() {
                                 "FRAME_PIPELINE_CAPTURE_ACTIVE setupCallback=$callbackIndex " +
                                     "dispatchesBeforeStart=${frameDispatchSeq.get()}",
                             )
-                            publish("Đang mô tả thời gian thực", running = true)
+                            publish(if (controls == null) "Đang mô tả thời gian thực" else "Đang mô tả và điều khiển bằng giọng nói", running = true)
                             if (activeMicEnabled && selectedBackend != "ai_studio") startMicCapture()
                             logger.log(
                                 2,
@@ -316,6 +325,7 @@ class LiveVideoDescriptionService : Service() {
             proactiveVideo = preferences.loadProactiveVideoEnabled(),
             model = activeModel,
             micEnabled = activeMicEnabled,
+            actions = controls,
         )
         liveClient = client
         logger.log(
@@ -371,6 +381,8 @@ class LiveVideoDescriptionService : Service() {
             return
         }
 
+        actions?.close()
+        actions = null
         stopMicCapture()
         runCatching { cameraCapture?.close() }
         cameraCapture = null

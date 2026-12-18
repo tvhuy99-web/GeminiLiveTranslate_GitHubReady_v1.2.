@@ -161,6 +161,10 @@ class MainActivity : AppCompatActivity() {
 
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    private val voiceMicPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startLiveDescription() else toast("Cần quyền micro để điều khiển bằng giọng nói")
+    }
+
     private val liveCameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             val serviceIntent = Intent(this, LiveVideoDescriptionService::class.java).apply {
@@ -817,8 +821,19 @@ class MainActivity : AppCompatActivity() {
             }
             return
         }
+        val controls = preferences.voiceActionsEnabled() && connectionMode == AiConnectionModeStore.MODE_API_KEY
+        if (controls && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            voiceMicPermission.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        if (controls && com.oai.geminilivetranslate.actions.ScreenGestureService.connected == null) {
+            toast("Chỉ mô tả. Hãy bật Gemini Live – Điều khiển màn hình trong Trợ năng rồi bắt đầu lại.")
+        }
         val manager = getSystemService(MediaProjectionManager::class.java)
-        liveProjectionPermission.launch(manager.createScreenCaptureIntent())
+        val capture = if (controls && Build.VERSION.SDK_INT >= 34) {
+            manager.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
+        } else manager.createScreenCaptureIntent()
+        liveProjectionPermission.launch(capture)
     }
 
     private fun stopLiveDescription() {

@@ -241,6 +241,12 @@ class AppPreferences(context: Context) {
         prefs.edit().putBoolean(KEY_PROACTIVE_VIDEO_ENABLED, enabled).apply()
     }
 
+    fun voiceActionsEnabled() = prefs.getBoolean("voiceScreenActions", false)
+
+    fun setVoiceActionsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("voiceScreenActions", enabled).apply()
+    }
+
     fun loadLiveMicEnabled(): Boolean =
         prefs.getBoolean(KEY_LIVE_MIC_ENABLED, false)
 

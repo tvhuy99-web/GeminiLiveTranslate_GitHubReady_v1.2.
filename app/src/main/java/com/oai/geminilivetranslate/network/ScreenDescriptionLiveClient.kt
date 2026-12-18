@@ -19,6 +19,7 @@ internal class ScreenDescriptionLiveClient(
     private val proactiveVideo: Boolean = true,
     private val model: String = GeminiScreenDescriptionLiveClient.MODEL,
     private val micEnabled: Boolean = false,
+    private val actions: com.oai.geminilivetranslate.actions.VoiceActions? = null,
 ) {
     interface Listener {
         fun onSetupComplete()
@@ -154,6 +155,7 @@ internal class ScreenDescriptionLiveClient(
                 apiKey = key,
                 outputLanguage = outputLanguageDisplay,
                 logger = logger,
+                actions = actions,
                 listener = object : GeminiLiveDuplexScreenClient.Listener {
                     override fun onSetupComplete() = listener.onSetupComplete()
                     override fun onAudio(pcm24kMono: ByteArray) = listener.onAudio(pcm24kMono)
@@ -175,6 +177,7 @@ internal class ScreenDescriptionLiveClient(
             apiKey = key,
             outputLanguage = outputLanguageDisplay,
             logger = logger,
+            actions = actions,
             listener = object : GeminiScreenDescriptionLiveClient.Listener {
                 override fun onSetupComplete() = listener.onSetupComplete()
                 override fun onAudio(pcm24kMono: ByteArray) = listener.onAudio(pcm24kMono)

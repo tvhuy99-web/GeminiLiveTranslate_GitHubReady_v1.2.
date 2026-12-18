@@ -1,0 +1,4 @@
+<resources>
+    <string name="voice_actions_label">Gemini Live – Điều khiển màn hình</string>
+    <string name="voice_actions_description">Khi bạn bật điều khiển trong phiên mô tả, ứng dụng dùng ảnh màn hình và micro với Gemini. Ảnh kiểm tra ngay trước khi chạm được nhận dạng trên máy. Dịch vụ theo dõi thay đổi cửa sổ và thực hiện lệnh nhấn, cuộn hoặc quay lại. Dừng phiên từ thông báo để ngừng điều khiển.</string>
+</resources>

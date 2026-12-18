@@ -27,6 +27,7 @@ internal class GeminiScreenDescriptionLiveClient(
     private val proactiveVideo: Boolean = true,
     private val model: String = MODEL,
     private val maxQueuedWireBytes: Long = DEFAULT_MAX_QUEUED_WIRE_BYTES,
+    private val actions: com.oai.geminilivetranslate.actions.VoiceActions? = null,
 ) {
     interface Listener {
         fun onSetupComplete()
@@ -85,6 +86,7 @@ internal class GeminiScreenDescriptionLiveClient(
 
     private fun openConnection(resumptionHandle: String?, reason: String) {
         if (explicitlyClosed.get()) return
+        actions?.cancel()
         val generation = connectionGeneration.incrementAndGet()
         setupComplete.set(false)
         turnInFlight.set(false)
@@ -116,7 +118,7 @@ internal class GeminiScreenDescriptionLiveClient(
                         "WebSocket đã mở generation=$generation; gửi setup visual-only " +
                             "resume=${!resumptionHandle.isNullOrBlank()}",
                     )
-                    if (!webSocket.send(createSetupMessage(outputLanguage, resumptionHandle, systemPrompt, voiceName, proactiveVideo, model))) {
+                    if (!webSocket.send(createSetupMessage(outputLanguage, resumptionHandle, systemPrompt, voiceName, proactiveVideo, model, actions != null))) {
                         deliverError(IllegalStateException("Không gửi được cấu hình Gemini Live"))
                     }
                 }
@@ -357,7 +359,16 @@ internal class GeminiScreenDescriptionLiveClient(
                 return@parse
             }
 
+            if (root.has("toolCallCancellation")) actions?.cancel()
+            root.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.let { calls ->
+                for (i in 0 until calls.length()) {
+                    actions?.call(calls.getJSONObject(i), false) { response ->
+                        if (isCurrentConnection(generation)) socket?.send(response)
+                    }
+                }
+            }
             val serverContent = root.optJSONObject("serverContent") ?: return@parse
+            serverContent.optJSONObject("inputTranscription")?.optString("text")?.let { actions?.hear(it) }
             if (serverContent.optBoolean("interrupted", false)) {
                 listener.onInterrupted()
             }
@@ -530,6 +541,7 @@ internal class GeminiScreenDescriptionLiveClient(
             voiceName: String? = null,
             proactiveVideo: Boolean = true,
             model: String = MODEL,
+            controls: Boolean = false,
         ): String {
             val sessionResumption = JSONObject().apply {
                 resumptionHandle?.takeIf(String::isNotBlank)?.let { put("handle", it) }
@@ -559,7 +571,7 @@ internal class GeminiScreenDescriptionLiveClient(
                     "systemInstruction",
                     JSONObject().put(
                         "parts",
-                        JSONArray().put(JSONObject().put("text", instruction)),
+                        JSONArray().put(JSONObject().put("text", if (controls) VoiceTool.prompt(instruction) else instruction)),
                     ),
                 )
                 .put("outputAudioTranscription", JSONObject())
@@ -568,6 +580,10 @@ internal class GeminiScreenDescriptionLiveClient(
                     "contextWindowCompression",
                     JSONObject().put("slidingWindow", JSONObject()),
                 )
+            if (controls) {
+                setup.put("tools", VoiceTool.tools(false))
+                setup.put("inputAudioTranscription", JSONObject())
+            }
             if (proactiveVideo) {
                 setup.put(
                     "proactivity",

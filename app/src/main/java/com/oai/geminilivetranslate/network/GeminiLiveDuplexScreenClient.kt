@@ -30,6 +30,7 @@ internal class GeminiLiveDuplexScreenClient(
     private val voiceLanguage: String = DEFAULT_VOICE_LANGUAGE,
     private val thinkingLevel: String = DEFAULT_THINKING_LEVEL,
     private val maxQueuedWireBytes: Long = DEFAULT_MAX_QUEUED_WIRE_BYTES,
+    private val actions: com.oai.geminilivetranslate.actions.VoiceActions? = null,
 ) {
     interface Listener {
         fun onSetupComplete()
@@ -138,6 +139,7 @@ internal class GeminiLiveDuplexScreenClient(
 
     private fun openSocket(resumeInteractionId: String?, reason: String) {
         if (explicitlyClosed.get()) return
+        actions?.cancel()
         val generation = generationSeq.incrementAndGet()
         firstMessageLogged.set(false)
         audioStartLogged.set(false)
@@ -170,6 +172,7 @@ internal class GeminiLiveDuplexScreenClient(
                             voiceName = voiceName,
                             voiceLanguage = voiceLanguage,
                             thinkingLevel = thinkingLevel,
+                            controls = actions != null,
                         )
                     } else {
                         JSONObject()
@@ -257,6 +260,10 @@ internal class GeminiLiveDuplexScreenClient(
             return
         }
         when (eventType) {
+            "function_call" -> {
+                val ws = activeWebSocket.get() ?: return
+                actions?.call(json, true) { if (ws === activeWebSocket.get()) ws.send(it) }
+            }
             "interaction.created" -> {
                 val id = json.optString("interaction_id").takeIf(String::isNotBlank)
                 if (id != null) interactionIdRef.set(id)
@@ -313,6 +320,7 @@ internal class GeminiLiveDuplexScreenClient(
                 val transcriptionType = json.optString("transcription_type")
                 val text = json.optString("text")
                 val source = transcriptSources[transcriptId] ?: json.optString("source").ifBlank { "model" }
+                if (source == "user" && transcriptionType == "final") actions?.hear(text)
                 if (transcriptionType != "interim" && text.isNotBlank() && source == "model") {
                     listener.onTranscript(text)
                 }
@@ -507,6 +515,7 @@ internal class GeminiLiveDuplexScreenClient(
             voiceName: String? = null,
             voiceLanguage: String = DEFAULT_VOICE_LANGUAGE,
             thinkingLevel: String = DEFAULT_THINKING_LEVEL,
+            controls: Boolean = false,
         ): String {
             val basePrompt = customPrompt?.trim()?.takeIf(String::isNotBlank)
                 ?: GeminiScreenDescriptionLiveClient.systemInstruction(outputLanguage)
@@ -530,7 +539,8 @@ internal class GeminiLiveDuplexScreenClient(
                 .put("event_type", "interaction.create")
                 .put("model", MODEL)
                 .put("store", false)
-                .put("system_instruction", basePrompt)
+                .put("system_instruction", if (controls) VoiceTool.prompt(basePrompt) else basePrompt)
+                .apply { if (controls) put("tools", VoiceTool.tools(true)) }
                 .put("generation_config", generationConfig)
                 .toString()
         }

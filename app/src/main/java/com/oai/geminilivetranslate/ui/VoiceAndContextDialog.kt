@@ -131,6 +131,7 @@ object VoiceAndContextDialog {
         root.addView(voiceScroll)
 
         var proactiveVideoCheckBox: CheckBox? = null
+        var actionsBox: CheckBox? = null
         var liveMicCheckBox: CheckBox? = null
         var liveCameraCheckBox: CheckBox? = null
         var liveModelSpinner: Spinner? = null
@@ -182,6 +183,29 @@ object VoiceAndContextDialog {
                 isChecked = preferences.loadLiveCameraEnabled()
             }
             root.addView(liveCameraCheckBox)
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                actionsBox = CheckBox(activity).apply {
+                    text = "Điều khiển màn hình bằng giọng nói (thử nghiệm, API Key)"
+                    minHeight = dp(48)
+                    isChecked = preferences.voiceActionsEnabled()
+                    setOnCheckedChangeListener { _, enabled ->
+                        if (enabled) {
+                            liveMicCheckBox?.isChecked = true
+                            liveCameraCheckBox?.isChecked = false
+                        }
+                    }
+                }
+                root.addView(actionsBox)
+                root.addView(TextView(activity).apply {
+                    text = "Áp dụng từ phiên tiếp theo. Chia sẻ toàn màn hình và micro với Gemini. Ảnh kiểm tra được xử lý trên máy. Thử “Nhấn Open”, “Cuộn xuống”, “Quay lại”. Dừng bằng thông báo."
+                })
+                root.addView(Button(activity).apply {
+                    text = "Mở cài đặt trợ năng cho Gemini Live"
+                    setOnClickListener {
+                        activity.startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    }
+                })
+            }
         }
 
         val contextLabel = TextView(activity).apply {
@@ -479,6 +503,10 @@ object VoiceAndContextDialog {
                     preferences.setScreenDescriptionVoiceName(selectedVoice)
                     preferences.setLiveDescriptionPrompt(textValue)
                     proactiveVideoCheckBox?.let { preferences.setProactiveVideoEnabled(it.isChecked) }
+                    actionsBox?.let {
+                        preferences.setVoiceActionsEnabled(it.isChecked && liveMicCheckBox?.isChecked == true &&
+                            liveCameraCheckBox?.isChecked != true)
+                    }
                     liveMicCheckBox?.let { preferences.setLiveMicEnabled(it.isChecked) }
                     liveCameraCheckBox?.let { preferences.setLiveCameraEnabled(it.isChecked) }
                     preferences.setScreenDescriptionLiveModel(selectedLiveModel)

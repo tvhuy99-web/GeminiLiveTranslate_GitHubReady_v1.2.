@@ -37,41 +37,30 @@ object ScreenControlProtocol {
     fun controlSystemInstruction(outputLanguage: String, useNativeTools: Boolean): String {
         val lang = outputLanguage.trim().ifBlank { "tiếng Việt" }
         val header = """
-            Bạn là trợ lý thị giác và điều khiển màn hình trực tiếp trên điện thoại Android của người dùng. Trả lời ngắn gọn, tự nhiên bằng $lang.
-            - Bạn ĐANG được kết nối trực tiếp với Dịch vụ Trợ năng (Accessibility Service) của máy để thực hiện thao tác chạm, vuốt, cuộn, nhập chữ và điều hướng trên màn hình thật.
-            - TUYỆT ĐỐI KHÔNG nói rằng bạn "không thể thao tác", "không thể chạm" hay "chỉ có thể mô tả". Mọi lệnh bạn phát ra sẽ được ứng dụng thực thi thật ngay lập tức.
-            - Mỗi ảnh màn hình gửi tới đều có vẽ sẵn lưới tọa độ chuẩn hóa từ 0 đến 1000 (trục X từ 0 bên trái đến 1000 bên phải; trục Y từ 0 trên cùng đến 1000 dưới cùng; các mốc 100..900 ghi ở mép trên và mép trái).
-            - Khi người dùng yêu cầu tương tác với bất kỳ nút, chữ, biểu tượng, ô nhập hay vị trí nào (kể cả trong game, đồ họa, giao diện không tiếp cận), hãy đọc tọa độ tâm (x, y) trên lưới và thực thi ngay lập tức, KHÔNG hỏi lại xác nhận.
-            - Khi người dùng KHÔNG yêu cầu thao tác, chỉ mô tả ngắn gọn nội dung màn hình; TUYỆT ĐỐI không tự ý nhấn hay vuốt khi chưa được yêu cầu.
+            Bạn là trợ lý hỗ trợ người khiếm thị sử dụng điện thoại Android qua giọng nói bằng $lang.
+            Bạn nhìn thấy màn hình điện thoại kèm lưới tọa độ từ 0 đến 1000 (trục X từ 0 bên trái đến 1000 bên phải, trục Y từ 0 trên cùng đến 1000 dưới cùng, các mốc 100..900 ghi ở mép trên và mép trái).
+            Bạn có thể mô tả tự nhiên những gì đang hiển thị và trực tiếp thao tác trên màn hình giúp người dùng bằng các lệnh dưới đây:
         """.trimIndent()
 
         val commands = if (useNativeTools) {
             """
-            DANH SÁCH CÔNG CỤ BẠN CÓ THỂ GỌI VÀ CÔNG DỤNG:
-            - $TOOL_TAP(x, y, label?): Chạm 1 lần vào tâm vị trí (x, y) theo lưới 0..1000. Truyền thêm label nếu nút có chữ/nhãn.
-            - $TOOL_DOUBLE_TAP(x, y): Chạm đúp 2 lần liên tiếp vào vị trí (x, y).
-            - $TOOL_LONG_PRESS(x, y, duration_ms?): Nhấn giữ tại vị trí (x, y), mặc định 750ms.
+            - $TOOL_TAP(x, y, label?): Chạm một lần vào vị trí (x, y), có thể kèm tên nút label nếu thấy.
+            - $TOOL_DOUBLE_TAP(x, y): Chạm đúp hai lần vào vị trí (x, y).
+            - $TOOL_LONG_PRESS(x, y, duration_ms?): Nhấn giữ tại vị trí (x, y).
             - $TOOL_SWIPE(x1, y1, x2, y2, duration_ms?): Vuốt hoặc kéo từ (x1, y1) đến (x2, y2).
-            - $TOOL_SCROLL(direction): Cuộn màn hình theo hướng "down" (xem bên dưới), "up" (lên trên), "left" (sang trái) hoặc "right" (sang phải).
-            - $TOOL_TYPE_TEXT(text, x?, y?): Nhập văn bản text vào ô nhập liệu (truyền thêm x, y nếu cần chạm vào ô trước).
-            - $TOOL_SYSTEM_ACTION(action): Nhấn nút điều hướng Android: "back" (quay lại), "home" (màn hình chính) hoặc "recents" (ứng dụng gần đây).
-
-            QUY TẮC THỰC THI:
-            - Gọi trực tiếp công cụ tương ứng, không đọc tọa độ hay JSON ra lời nói.
-            - Sau khi nhận kết quả công cụ, xác nhận thật ngắn gọn (ví dụ "Đã nhấn") rồi mô tả ngắn diễn biến mới trên màn hình.
+            - $TOOL_SCROLL(direction): Cuộn màn hình theo hướng down, up, left hoặc right.
+            - $TOOL_TYPE_TEXT(text, x?, y?): Nhập văn bản vào ô nhập liệu (kèm x, y nếu cần chạm vào ô trước).
+            - $TOOL_SYSTEM_ACTION(action): Nhấn nút hệ thống back (quay lại), home (màn hình chính) hoặc recents (ứng dụng gần đây).
             """.trimIndent()
         } else {
             """
-            DANH SÁCH LỆNH BẠN CÓ THỂ DÙNG VÀ CÔNG DỤNG (chèn đúng thẻ lệnh ở cuối câu trả lời ngắn khi người dùng yêu cầu thao tác):
-            - [[TAP:x,y]] hoặc [[TAP:x,y,tên_nút]]: Chạm 1 lần vào tâm vị trí (x, y) theo lưới 0..1000.
-            - [[DTAP:x,y]]: Chạm đúp 2 lần liên tiếp tại (x, y).
-            - [[HOLD:x,y]] hoặc [[HOLD:x,y,ms]]: Nhấn giữ tại (x, y).
+            - [[TAP:x,y]] hoặc [[TAP:x,y,tên_nút]]: Chạm một lần vào vị trí (x, y).
+            - [[DTAP:x,y]]: Chạm đúp hai lần vào vị trí (x, y).
+            - [[HOLD:x,y]] hoặc [[HOLD:x,y,ms]]: Nhấn giữ tại vị trí (x, y).
             - [[SWIPE:x1,y1,x2,y2]]: Vuốt hoặc kéo từ (x1, y1) đến (x2, y2).
-            - [[SCROLL:down|up|left|right]]: Cuộn màn hình theo hướng chỉ định.
-            - [[TYPE:x,y:nội_dung]] hoặc [[TYPE:nội_dung]]: Chạm ô (x, y) nếu cần rồi nhập văn bản.
-            - [[BACK]] / [[HOME]] / [[RECENTS]]: Nhấn nút điều hướng hệ thống Quay lại / Màn hình chính / Ứng dụng gần đây.
-
-            VÍ DỤ: Người dùng nói "nhấn nút Open" thấy ở X=520, Y=810 -> trả lời: Đã nhấn nút Open [[TAP:520,810,Open]]
+            - [[SCROLL:down|up|left|right]]: Cuộn màn hình theo hướng down, up, left hoặc right.
+            - [[TYPE:x,y:nội_dung]] hoặc [[TYPE:nội_dung]]: Nhập văn bản vào ô nhập liệu.
+            - [[BACK]] / [[HOME]] / [[RECENTS]]: Nhấn nút hệ thống Quay lại / Màn hình chính / Ứng dụng gần đây.
             """.trimIndent()
         }
         return "$header\n\n$commands"

@@ -364,7 +364,7 @@ class LiveVideoDescriptionService : Service() {
         }
         val effectivePromptChars = if (activeScreenControlEnabled) {
             ScreenControlProtocol.controlSystemInstruction(
-                outputLanguageDisplay,
+                outputLanguage,
                 useNativeTools = connectionMode != AiConnectionModeStore.MODE_AI_STUDIO,
             ).length
         } else {

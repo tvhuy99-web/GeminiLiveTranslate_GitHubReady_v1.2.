@@ -774,7 +774,7 @@ class SubtitlePlaybackService : Service() {
             "cueEvent=$cueEvents cue=${cue.index}/${cues.size} startMs=${cue.startMs} endMs=${cue.endMs} positionMs=$currentPositionMs lateMs=$lateMs chars=${cue.text.length} speed=${formatSpeed()}x ttsQueued=$spoken sequential=true pendingQueue=${cueQueue.size} estimatedTtsMs=$estimatedTtsMs autoDucking=${settings.autoDucking}",
         )
         if (settings.logIncludeTranscript) {
-            logger.log(3, TAG_CUE, "cue=${cue.index} text=${cue.text.replace(Regex("\s+"), " ").take(500)}")
+            logger.log(3, TAG_CUE, "cue=${cue.index} text=${cue.text.replace(Regex("\\s+"), " ").take(500)}")
         }
     }
 

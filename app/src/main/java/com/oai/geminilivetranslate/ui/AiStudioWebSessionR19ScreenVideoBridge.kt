@@ -789,6 +789,7 @@ object AiStudioWebSessionR19ScreenVideoBridge {
       state.frameRejectTooLarge++;diag('FRAME_REJECT',{call:call,nativeSeq:nseq,reason:'too-large',count:state.frameRejectTooLarge,chars:s.length});
       return {ok:false,error:'too-large',chars:s.length,call:call,nativeSeq:nseq};
     }
+    try{const d=window.__AIS_LIVE_DIRECT_ENGINE__;if(d&&typeof d.enqueueVideoBase64==='function')d.enqueueVideoBase64(s);}catch(_){}
     if(!ensureVideo()){
       state.frameRejectVideoUnavailable++;diag('FRAME_REJECT',{call:call,nativeSeq:nseq,reason:'video-track-unavailable',count:state.frameRejectVideoUnavailable});
       return {ok:false,error:'video-track-unavailable',call:call,nativeSeq:nseq};

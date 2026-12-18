@@ -474,7 +474,7 @@ internal class AiStudioWebRealtimeClient(
                     !resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
                 val granted = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
                     PackageManager.PERMISSION_GRANTED
-                val allowRealMic = !screenDescription
+                val allowRealMic = !screenDescription || allowRealMicInput
                 if (audioOnly && granted && allowRealMic) {
                     req.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
                     logger.log(2, "AiStudioAuthMedia", "WEB_PERMISSION audio=true video=false androidMic=true realMicAllowed=true result=granted")

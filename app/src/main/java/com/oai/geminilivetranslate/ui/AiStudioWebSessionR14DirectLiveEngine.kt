@@ -63,7 +63,8 @@ object AiStudioWebSessionR14DirectLiveEngine {
     screenVoiceName:'',
     screenSystemPrompt:'',
     streamSystemPromptSent:false,
-    streamVoiceOverridden:false
+    streamVoiceOverridden:false,
+    schemaProbeStarted:false
   };
 
   function bridge(kind,payload){
@@ -160,6 +161,70 @@ object AiStudioWebSessionR14DirectLiveEngine {
     }
     return s.slice(0,220).replace(/[A-Za-z0-9+/=_-]{32,}/g,'<b64>');
   }
+  function probeInteractionSchema(){
+    if(state.schemaProbeStarted)return;
+    state.schemaProbeStarted=true;
+    try{
+      const urls=[];
+      const seen=new Set();
+      function addUrl(u){
+        try{
+          const s=String(u||'');
+          if(!s||seen.has(s))return;
+          if(s.indexOf('.js')<0&&s.indexOf('/js/')<0)return;
+          if(s.indexOf('aistudio.google.com')<0&&s.indexOf('gstatic.com')<0)return;
+          seen.add(s);urls.push(s);
+        }catch(_){}
+      }
+      try{const scripts=document.querySelectorAll('script[src]');for(let i=0;i<scripts.length;i++)addUrl(scripts[i].src);}catch(_){}
+      try{
+        if(typeof performance!=='undefined'&&typeof performance.getEntriesByType==='function'){
+          const entries=performance.getEntriesByType('resource')||[];
+          for(let i=0;i<entries.length;i++){
+            const e=entries[i];
+            if(e&&(e.initiatorType==='script'||String(e.name||'').indexOf('.js')>=0))addUrl(e.name);
+          }
+        }
+      }catch(_){}
+      const list=urls.slice(0,45);
+      let idx=0,hits=0,checked=0;
+      function next(){
+        if(idx>=list.length||hits>=4){
+          emit('STREAM_SCHEMA_PROBE_DONE',{scriptsFound:urls.length,scriptsChecked:checked,hits:hits});
+          return;
+        }
+        const u=list[idx++];
+        const base=String(u.split('?')[0].split('/').pop()||'').slice(0,80);
+        Promise.resolve().then(function(){
+          return window.fetch(u,{cache:'force-cache',credentials:'omit'});
+        }).then(function(r){
+          if(!r||!r.ok)return '';
+          return r.text();
+        }).then(function(txt){
+          checked++;
+          if(typeof txt==='string'&&txt.length>0){
+            const needles=['createInteractionBidiStream','gemini-live-duplex-1'];
+            for(let k=0;k<needles.length&&hits<4;k++){
+              const nd=needles[k];
+              let pos=txt.indexOf(nd);
+              let localHits=0;
+              while(pos>=0&&hits<4&&localHits<2){
+                const start=Math.max(0,pos-280);
+                const end=Math.min(txt.length,pos+420);
+                const snip=txt.slice(start,end).replace(/\s+/g,' ');
+                hits++;localHits++;
+                emit('STREAM_SCHEMA_PROBE',{hit:hits,file:base,needle:nd,snippet:snip.slice(0,750)});
+                pos=txt.indexOf(nd,pos+nd.length);
+              }
+            }
+          }
+        }).catch(function(){}).then(function(){setTimeout(next,20);});
+      }
+      setTimeout(next,50);
+    }catch(e){
+      emit('STREAM_SCHEMA_PROBE_DONE',{error:String(e&&e.message||'err').slice(0,120)});
+    }
+  }
   function wrapInteractionReadableStream(body){
     try{
       if(!body||typeof body.pipeThrough!=='function'||typeof TransformStream!=='function')return body;
@@ -181,6 +246,7 @@ object AiStudioWebSessionR14DirectLiveEngine {
               txt=chunk;
             }
             const hasSetup=txt.indexOf('models%2F')>=0||txt.indexOf('models/')>=0;
+            if(hasSetup&&!state.schemaProbeStarted){setTimeout(probeInteractionSchema,1500);}
             const hasVideo=txt.indexOf('image%2Fjpeg')>=0||txt.indexOf('image/jpeg')>=0;
             if(hasSetup&&state.screenVoiceName&&txt.indexOf('req0___data__=')>=0&&(!isBytes||encoder)){
               try{

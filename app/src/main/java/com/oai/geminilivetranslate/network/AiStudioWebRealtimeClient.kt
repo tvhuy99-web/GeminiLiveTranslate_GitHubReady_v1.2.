@@ -1170,6 +1170,9 @@ internal class AiStudioWebRealtimeClient(
                     kind == "R14_STREAM_VOICE_SKIPPED" ||
                     kind == "R14_STREAM_HEARTBEAT_INJECTED" ||
                     kind == "R14_STREAM_FETCH_STATUS" ||
+                    kind == "R14_STREAM_VIDEO_REPLACED" ||
+                    kind == "R14_STREAM_SCHEMA_PROBE" ||
+                    kind == "R14_STREAM_SCHEMA_PROBE_DONE" ||
                     kind == "R14_SCREEN_HEARTBEAT_DOM_SENT" ->
                     logger.log(2, "AiStudioTransport", "JS_$kind ${safe(text, 1200)}")
                 kind == "R16_INTERACTION_SHAPE" ->

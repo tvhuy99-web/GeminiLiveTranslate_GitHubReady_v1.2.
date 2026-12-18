@@ -188,6 +188,7 @@ internal class ScreenDescriptionLiveClient(
             voiceName = voiceName,
             proactiveVideo = proactiveVideo,
             model = model,
+            micEnabled = micEnabled,
         )
         apiBackend = backend
         backend.connect()

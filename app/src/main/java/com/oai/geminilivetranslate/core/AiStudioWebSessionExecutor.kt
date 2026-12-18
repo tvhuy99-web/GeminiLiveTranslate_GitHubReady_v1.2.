@@ -5,36 +5,26 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.ValueCallback
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
 import com.oai.geminilivetranslate.GeminiTranslateApp
-import com.oai.geminilivetranslate.ui.AiStudioWebSessionAdaptiveRuntime
-import com.oai.geminilivetranslate.ui.AiStudioWebSessionHttpStatusGuard
-import com.oai.geminilivetranslate.ui.AiStudioWebSessionLabScripts
-import com.oai.geminilivetranslate.ui.AiStudioWebSessionR11RequestFix
-import com.oai.geminilivetranslate.ui.AiStudioWebSessionR11SubmitTargetFix
-import com.oai.geminilivetranslate.ui.AiStudioWebSessionR11Support
-import com.oai.geminilivetranslate.ui.AiStudioWebSessionResponseCore
-import com.oai.geminilivetranslate.ui.AiStudioSttPageBridge
+import com.oai.geminilivetranslate.aistudio.AiStudioEndpoints
+import com.oai.geminilivetranslate.aistudio.AiStudioScriptCatalog
+import com.oai.geminilivetranslate.aistudio.AiStudioScriptLoader
+import com.oai.geminilivetranslate.aistudio.AiStudioWebViewFactory
 import com.oai.geminilivetranslate.network.AiStudioDebugWebViewHost
 import com.oai.geminilivetranslate.network.AiStudioNativeTapController
 import org.json.JSONObject
-import org.json.JSONTokener
 
 @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
 class AiStudioWebSessionExecutor(
@@ -1020,55 +1010,24 @@ class AiStudioWebSessionExecutor(
         events?.onStateChanged(next, detail)
     }
 
-    private fun decodeEvalValue(raw: String?): String {
-        if (raw.isNullOrBlank() || raw == "null") return ""
-        return runCatching {
-            when (val first = JSONTokener(raw).nextValue()) {
-                is String -> first
-                else -> first.toString()
-            }
-        }.getOrElse { raw }
-    }
+    private fun decodeEvalValue(raw: String?): String = AiStudioWebViewFactory.decodeEvalValue(raw)
 
     private fun configureWebView() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            webView.settings.offscreenPreRaster = true
-        }
-        events?.onLog(
-            "R37_WEBVIEW_BACKGROUND_POLICY",
-            "rendererPriority=important waiveWhenNotVisible=false offscreenPreRaster=${Build.VERSION.SDK_INT >= Build.VERSION_CODES.M}",
-        )
-        webView.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
-            cacheMode = WebSettings.LOAD_DEFAULT
-            loadsImagesAutomatically = true
-            javaScriptCanOpenWindowsAutomatically = true
-            mediaPlaybackRequiresUserGesture = false
-            allowFileAccess = false
-            allowContentAccess = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-        }
-        CookieManager.getInstance().apply {
-            setAcceptCookie(true)
-            setAcceptThirdPartyCookies(webView, true)
+        AiStudioWebViewFactory.configureInteractiveSession(webView) { offscreenPreRaster ->
+            events?.onLog(
+                "R37_WEBVIEW_BACKGROUND_POLICY",
+                "rendererPriority=important waiveWhenNotVisible=false offscreenPreRaster=$offscreenPreRaster",
+            )
         }
         webView.addJavascriptInterface(JsBridge(), JS_BRIDGE_NAME)
 
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            WebViewCompat.addDocumentStartJavaScript(webView, AiStudioWebSessionLabScripts.DOCUMENT_START, setOf(AI_STUDIO_ORIGIN))
-            WebViewCompat.addDocumentStartJavaScript(webView, AiStudioWebSessionHttpStatusGuard.DOCUMENT_START, setOf(AI_STUDIO_ORIGIN))
-            WebViewCompat.addDocumentStartJavaScript(webView, AiStudioWebSessionResponseCore.DOCUMENT_START, setOf(AI_STUDIO_ORIGIN))
-            WebViewCompat.addDocumentStartJavaScript(webView, AiStudioWebSessionAdaptiveRuntime.DOCUMENT_START, setOf(AI_STUDIO_ORIGIN))
-            WebViewCompat.addDocumentStartJavaScript(webView, AiStudioWebSessionR11Support.DOCUMENT_START, setOf(AI_STUDIO_ORIGIN))
-            WebViewCompat.addDocumentStartJavaScript(webView, AiStudioSttPageBridge.DOCUMENT_START, setOf(AI_STUDIO_ORIGIN))
-            WebViewCompat.addDocumentStartJavaScript(webView, AiStudioWebSessionR11RequestFix.DOCUMENT_START, setOf(AI_STUDIO_ORIGIN))
-            WebViewCompat.addDocumentStartJavaScript(webView, AiStudioWebSessionR11SubmitTargetFix.DOCUMENT_START, setOf(AI_STUDIO_ORIGIN))
-        } else {
+        val installed = AiStudioScriptLoader.installDocumentStartAssets(
+            webView = webView,
+            context = webView.context,
+            assetPaths = AiStudioScriptCatalog.BATCH_DOCUMENT_START_SCRIPTS,
+            origins = setOf(AiStudioEndpoints.ORIGIN),
+        )
+        if (!installed) {
             setState(State.ERROR, "DOCUMENT_START_SCRIPT unsupported")
         }
 
@@ -1125,8 +1084,7 @@ class AiStudioWebSessionExecutor(
     companion object {
         const val VERSION = "2026-09-06-web-session-r12.11-background-resync"
         private const val JS_BRIDGE_NAME = "AIStudioWebSessionLab"
-        private const val AI_STUDIO_ORIGIN = "https://aistudio.google.com"
-        private const val NEW_CHAT_URL = "https://aistudio.google.com/u/0/prompts/new_chat"
+        private const val NEW_CHAT_URL = AiStudioEndpoints.NEW_CHAT_URL
         private const val MAX_FRESH_CHAT_ATTEMPTS = 3
         private const val ATTACHMENT_TIMEOUT_MS = 300_000L
         private const val ATTACHMENT_READY_SETTLE_MS = 1_200L

@@ -9,7 +9,6 @@ import com.oai.geminilivetranslate.core.VideoDescriptionPromptDefaults
 import com.oai.geminilivetranslate.core.VideoDescriptionTimelineRules
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -79,7 +78,7 @@ class GeminiVideoDescriptionClient(
         val elapsedMs: Long,
     )
 
-    private val client = OkHttpClient.Builder()
+    private val client = SharedHttpClient.newBuilder(isolatedCancellation = true)
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(requestTimeoutMs.coerceIn(30_000, 900_000).toLong(), TimeUnit.MILLISECONDS)
         .writeTimeout(requestTimeoutMs.coerceIn(30_000, 900_000).toLong(), TimeUnit.MILLISECONDS)
@@ -279,8 +278,6 @@ class GeminiVideoDescriptionClient(
 
     fun close() {
         client.dispatcher.cancelAll()
-        client.connectionPool.evictAll()
-        client.dispatcher.executorService.shutdown()
     }
 
     private fun upload(

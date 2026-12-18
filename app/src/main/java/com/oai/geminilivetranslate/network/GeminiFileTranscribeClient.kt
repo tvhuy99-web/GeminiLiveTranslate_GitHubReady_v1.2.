@@ -8,7 +8,6 @@ import com.oai.geminilivetranslate.core.AppPreferences
 import com.oai.geminilivetranslate.core.SessionLogger
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -41,7 +40,7 @@ class GeminiFileTranscribeClient(
         val mimeType: String,
     )
 
-    private val client = OkHttpClient.Builder()
+    private val client = SharedHttpClient.newBuilder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(0, TimeUnit.MILLISECONDS)
@@ -145,8 +144,6 @@ class GeminiFileTranscribeClient(
     }
 
     fun close() {
-        client.dispatcher.executorService.shutdown()
-        client.connectionPool.evictAll()
     }
 
     private fun upload(source: UploadSource, onProgress: (String, Int) -> Unit): UploadedFile {

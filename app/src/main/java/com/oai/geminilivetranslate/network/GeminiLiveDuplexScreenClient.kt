@@ -2,7 +2,6 @@ package com.oai.geminilivetranslate.network
 
 import android.os.SystemClock
 import com.oai.geminilivetranslate.core.SessionLogger
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -76,7 +75,7 @@ internal class GeminiLiveDuplexScreenClient(
         Thread(runnable, "GeminiLiveDuplexKeepalive").apply { isDaemon = true }
     }
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = SharedHttpClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
@@ -132,8 +131,6 @@ internal class GeminiLiveDuplexScreenClient(
             ws?.cancel()
         }
         scheduler.shutdownNow()
-        httpClient.dispatcher.executorService.shutdown()
-        httpClient.connectionPool.evictAll()
     }
 
     private fun openSocket(resumeInteractionId: String?, reason: String) {

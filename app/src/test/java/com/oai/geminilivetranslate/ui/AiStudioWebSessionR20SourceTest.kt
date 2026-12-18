@@ -6,19 +6,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AiStudioWebSessionR20SourceTest {
+    private fun fileText(path: String): String = sequenceOf(File(path), File("app/$path"))
+        .firstOrNull(File::isFile)?.readText() ?: error("Không tìm thấy file: $path")
+
     @Test
     fun screenForensicDiagnosticsAreLeanErrorOnlyAndWiredBeforeNativeTapScript() {
-        val root = File(requireNotNull(System.getProperty("user.dir"))).canonicalFile
-        val nativeTap = File(root, "src/main/java/com/oai/geminilivetranslate/network/AiStudioNativeTapDebugSupport.kt").readText()
-        val forensic = File(root, "src/main/java/com/oai/geminilivetranslate/ui/AiStudioWebSessionR20ForensicDiagnostics.kt").readText()
-        val logs = File(root, "src/main/java/com/oai/geminilivetranslate/core/AppLogRepository.kt").readText()
+        val loader = fileText("src/main/java/com/oai/geminilivetranslate/aistudio/AiStudioScriptLoader.kt")
+        val nativeTapJs = fileText("src/main/assets/aistudio/common/native_tap_guard.js")
+        val forensic = fileText("src/main/assets/aistudio/common/forensic_diagnostics.js")
+        val logs = fileText("src/main/java/com/oai/geminilivetranslate/core/AppLogRepository.kt")
 
-        val forensicWire = nativeTap.indexOf("AiStudioWebSessionR20ForensicDiagnostics.DOCUMENT_START")
-        val nativeTapScript = nativeTap.indexOf("window.__AIS_NATIVE_START_TAP__", forensicWire.coerceAtLeast(0))
+        val forensicWire = loader.indexOf("COMMON_FORENSIC_DIAGNOSTICS")
+        val nativeTapWire = loader.indexOf("COMMON_NATIVE_TAP_GUARD", forensicWire.coerceAtLeast(0))
         assertTrue(forensicWire >= 0)
-        assertTrue(nativeTapScript > forensicWire)
-        assertTrue(nativeTap.contains("gemini-live-1"))
-        assertTrue(nativeTap.contains("gemini-live-1(?![a-z0-9_-])"))
+        assertTrue(nativeTapWire > forensicWire)
+        assertTrue(loader.contains("gemini-live-1(?![a-z0-9_-])"))
+        assertTrue(nativeTapJs.contains("window.__AIS_NATIVE_START_TAP__"))
         assertTrue(forensic.contains("gemini-live-1(?![a-z0-9_-])"))
         assertTrue(forensic.contains("r20.3-error-only-lean-forensic"))
         assertTrue(forensic.contains("XHR_ERROR"))

@@ -3,7 +3,6 @@ package com.oai.geminilivetranslate.network
 import android.os.SystemClock
 import com.oai.geminilivetranslate.core.SessionLogger
 import com.oai.geminilivetranslate.core.SubtitleStore
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -37,7 +36,7 @@ internal class SubtitleTranslationClient(
         val elapsedMs: Long,
     )
 
-    private val client = OkHttpClient.Builder()
+    private val client = SharedHttpClient.newBuilder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .callTimeout(route.timeoutMs, TimeUnit.MILLISECONDS)
         .followRedirects(!route.proxy)
@@ -135,8 +134,6 @@ internal class SubtitleTranslationClient(
     }
 
     fun close() {
-        client.dispatcher.executorService.shutdown()
-        client.connectionPool.evictAll()
     }
 
     private fun proxyTranslation(body: JSONObject, attempt: Int): InteractionResult {

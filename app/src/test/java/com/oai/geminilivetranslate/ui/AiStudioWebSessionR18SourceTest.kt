@@ -11,6 +11,11 @@ class AiStudioWebSessionR18SourceTest {
         File("app/src/main/java/com/oai/geminilivetranslate/$path"),
     ).firstOrNull(File::isFile)?.readText() ?: error("Không tìm thấy source production: $path")
 
+    private fun asset(path: String): String = sequenceOf(
+        File("src/main/assets/$path"),
+        File("app/src/main/assets/$path"),
+    ).firstOrNull(File::isFile)?.readText() ?: error("Không tìm thấy asset production: $path")
+
     private fun manifest(): String = sequenceOf(
         File("src/main/AndroidManifest.xml"),
         File("app/src/main/AndroidManifest.xml"),
@@ -81,7 +86,7 @@ class AiStudioWebSessionR18SourceTest {
     fun liveAndTranscriptionModelsRemainSeparateFromSelectableSubtitleProvider() {
         val preferences = source("core/AppPreferences.kt")
         val catalog = source("core/AiFunctionModelCatalog.kt")
-        val bootstrap = source("ui/AiStudioWebSessionR17ProductionBootstrap.kt")
+        val bootstrap = asset("aistudio/live/production_bootstrap.js")
         assertTrue(preferences.contains("gemini-4-live-translate"))
         assertTrue(preferences.contains("gemini-transcribe-1"))
         assertTrue(preferences.contains("gemini-transcribe-live-1"))
@@ -114,7 +119,7 @@ class AiStudioWebSessionR18SourceTest {
 
     @Test
     fun productionAiStudioBootstrapMayAutomateTheHiddenUiAndHasDetailedState() {
-        val bootstrap = source("ui/AiStudioWebSessionR17ProductionBootstrap.kt")
+        val bootstrap = asset("aistudio/live/production_bootstrap.js")
         assertTrue(bootstrap.contains("querySelectorAll('*')"))
         assertTrue(bootstrap.contains("typeof el.click==='function'"))
         assertTrue(bootstrap.contains("new w.MouseEvent('click'"))
@@ -139,11 +144,14 @@ class AiStudioWebSessionR18SourceTest {
     @Test
     fun hiddenLiveBackendUsesIsolatedWebViewAndBoundedVerifiedBootstrapRecovery() {
         val realtime = source("network/AiStudioWebRealtimeClient.kt")
+        val scriptCatalog = source("aistudio/AiStudioScriptCatalog.kt")
         assertTrue(realtime.contains("isolatedLiveHost=true"))
         assertTrue(realtime.contains("val created = WebView(appContext)"))
-        assertTrue(realtime.contains("AiStudioWebSessionR14DirectLiveEngine.DOCUMENT_START"))
-        assertTrue(realtime.contains("AiStudioWebSessionR16LiveOutputEngine.DOCUMENT_START"))
-        assertTrue(realtime.contains("AiStudioWebSessionR17ProductionBootstrap.DOCUMENT_START"))
+        assertTrue(realtime.contains("AiStudioScriptCatalog.LIVE_CORE_DOCUMENT_START_SCRIPTS"))
+        assertTrue(realtime.contains("AiStudioScriptLoader.installDocumentStartRawScripts"))
+        assertTrue(scriptCatalog.contains("LIVE_DIRECT_ENGINE"))
+        assertTrue(scriptCatalog.contains("LIVE_OUTPUT_ENGINE"))
+        assertTrue(scriptCatalog.contains("LIVE_PRODUCTION_BOOTSTRAP"))
         assertTrue(realtime.contains("bootstrapProbeScript"))
         assertTrue(realtime.contains("RECOVERY_BEGIN"))
         assertTrue(realtime.contains("RECOVERY_OK"))
@@ -162,15 +170,16 @@ class AiStudioWebSessionR18SourceTest {
     @Test
     fun screenDescriptionCameraTapAndReadyGateRequireRealVideoAttachment() {
         val nativeTap = source("network/AiStudioNativeTapDebugSupport.kt")
-        val screenBridge = source("ui/AiStudioWebSessionR19ScreenVideoBridge.kt")
+        val nativeTapJs = asset("aistudio/common/native_tap_guard.js")
+        val screenBridge = asset("aistudio/live/screen_video_bridge.js")
         val realtime = source("network/AiStudioWebRealtimeClient.kt")
 
-        assertTrue(nativeTap.contains("r18.12-per-purpose-touch-debounce"))
+        assertTrue(nativeTapJs.contains("r18.12-per-purpose-touch-debounce"))
         assertTrue(nativeTap.contains("lastTapAtByPurpose[purpose]"))
         assertTrue(nativeTap.contains("NATIVE_TAP_DEBOUNCE_MS = 1_200L"))
         assertFalse(nativeTap.contains("@Volatile private var lastTapAt = 0L"))
 
-        assertTrue(screenBridge.contains("r19.12-frame-heartbeat"))
+        assertTrue(screenBridge.contains("r19.14-webrtc-sender-trace"))
         assertTrue(screenBridge.contains("MAX_CAMERA_TAP_ATTEMPTS=2"))
         assertTrue(screenBridge.contains("CAMERA_RETRY_NO_GUM_MS=3000"))
         assertTrue(screenBridge.contains("'CAMERA_RETRY'"))
@@ -190,9 +199,9 @@ class AiStudioWebSessionR18SourceTest {
         assertTrue(realtime.contains("WAITING_SCREEN_CONTROL"))
         assertFalse(realtime.contains("instructionApplied="))
         assertTrue(realtime.contains("screenSetupComplete"))
-        val direct = source("ui/AiStudioWebSessionR14DirectLiveEngine.kt")
-        val output = source("ui/AiStudioWebSessionR16LiveOutputEngine.kt")
-        assertTrue(direct.contains("r14.5-postsetup-heartbeat"))
+        val direct = asset("aistudio/live/direct_engine.js")
+        val output = asset("aistudio/live/output_engine.js")
+        assertTrue(direct.contains("r14.6-audio-stream-end-heartbeat"))
         assertTrue(direct.contains("realtime[4]=state.screenHeartbeatText"))
         assertTrue(direct.contains("SCREEN_HEARTBEAT_INJECTED"))
         assertTrue(direct.contains("screenTurnInFlight"))

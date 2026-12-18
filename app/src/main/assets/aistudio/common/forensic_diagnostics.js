@@ -1,10 +1,3 @@
-package com.oai.geminilivetranslate.ui
-
-object AiStudioWebSessionR20ForensicDiagnostics {
-    const val VERSION = "2026-09-18-r20.3-error-only-lean-forensic"
-    const val PREVIOUS_VERSION = "2026-09-18-r20.2-compact-high-signal-forensic"
-
-    val DOCUMENT_START: String = """
 (function(){
   'use strict';
   if(window.__AIS_R20_FORENSIC__&&window.__AIS_R20_FORENSIC__.version)return;
@@ -127,5 +120,3 @@ object AiStudioWebSessionR20ForensicDiagnostics {
 
   window.__AIS_R20_FORENSIC__={version:VERSION,describe:function(){return {ok:true,version:VERSION,active:active(),xhrErrors:state.xhrErrors,fetchErrors:state.fetchErrors,consoleErrors:state.consoleErrors,ageMs:Date.now()-state.installedAt};}};
 })();
-    """.trimIndent()
-}

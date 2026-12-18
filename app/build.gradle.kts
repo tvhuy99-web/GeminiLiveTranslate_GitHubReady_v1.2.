@@ -170,6 +170,8 @@ dependencies {
     implementation("androidx.webkit:webkit:1.16.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("cn.enaium.webrtc.aec3:webrtc-aec3-kmp-android:1.0.3")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.24.2")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

@@ -1,13 +1,3 @@
-package com.oai.geminilivetranslate.ui
-
-
-object AiStudioWebSessionR14DirectLiveEngine {
-    const val VERSION = "2026-09-18-web-session-r14.6-audio-stream-end-heartbeat"
-    const val PREVIOUS_VERSION = "2026-09-18-web-session-r14.5-postsetup-heartbeat"
-    const val FRAME_BYTES = 1_280
-    const val FRAME_MS = 40
-
-    val DOCUMENT_START = """
 (function(){
   'use strict';
   if(window.__AIS_LIVE_DIRECT_ENGINE__&&window.__AIS_LIVE_DIRECT_ENGINE__.version){return;}
@@ -692,5 +682,3 @@ object AiStudioWebSessionR14DirectLiveEngine {
   window.__AIS_LIVE_DIRECT_ENGINE__={version:VERSION,describe:describe,enqueuePcmBase64:enqueue,enqueueVideoBase64:enqueueVideo,configureScreenHeartbeat:configureScreenHeartbeat,markScreenSetupComplete:markScreenSetupComplete,markInteractionMode:markInteractionMode,onScreenAudioActivity:onScreenAudioActivity,consumeDomHeartbeat:consumeDomHeartbeat,markDomHeartbeatSent:markDomHeartbeatSent,queueScreenHeartbeat:queueScreenHeartbeat,onScreenTurnComplete:onScreenTurnComplete,arm:arm,clearQueue:clearQueue,reset:reset};
   emit('ENGINE_INSTALLED',{version:VERSION,frameBytes:1280,frameMs:40,maxQueue:MAX_QUEUE,host:safeUrl(location.href).host});
 })();
-    """.trimIndent()
-}

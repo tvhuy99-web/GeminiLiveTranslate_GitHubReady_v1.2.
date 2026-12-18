@@ -4,7 +4,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.Manifest
@@ -14,6 +13,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.media.projection.MediaProjection
 import androidx.core.content.ContextCompat
 import android.media.projection.MediaProjectionManager
@@ -23,20 +23,23 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.oai.geminilivetranslate.MainActivity
 import com.oai.geminilivetranslate.R
+import com.oai.geminilivetranslate.audio.FullDuplexVoiceProcessor
 import com.oai.geminilivetranslate.audio.StreamingPcmPlayer
 import com.oai.geminilivetranslate.core.AiConnectionModeStore
 import com.oai.geminilivetranslate.core.ApiKeyStore
 import com.oai.geminilivetranslate.core.AppPreferences
 import com.oai.geminilivetranslate.core.LanguageCatalog
 import com.oai.geminilivetranslate.core.SessionLogger
-import com.oai.geminilivetranslate.network.GeminiScreenDescriptionLiveClient
 import com.oai.geminilivetranslate.network.GeminiApiErrorClassifier
+import com.oai.geminilivetranslate.network.GeminiLiveDuplexScreenClient
 import com.oai.geminilivetranslate.network.ScreenDescriptionLiveClient
 import com.oai.geminilivetranslate.video.CameraFrameCapture
 import com.oai.geminilivetranslate.video.ScreenFrameCapture
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -51,12 +54,18 @@ class LiveVideoDescriptionService : Service() {
     private var outputPlayer: StreamingPcmPlayer? = null
     private var micRecord: AudioRecord? = null
     private var micEchoCanceler: AcousticEchoCanceler? = null
+    private var micNoiseSuppressor: NoiseSuppressor? = null
+    private var voiceProcessor: FullDuplexVoiceProcessor? = null
+    private var activeModelName: String = ""
     private var micThread: Thread? = null
     private var activeMicEnabled: Boolean = false
     private var projectionCallback: MediaProjection.Callback? = null
     private val stopping = AtomicBoolean(false)
     private val frameDispatchSeq = AtomicLong(0L)
     private val setupCompleteCallbacks = AtomicLong(0L)
+    private val setupExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "LiveDescSetup").apply { isDaemon = true }
+    }
     private val transcript = StringBuilder()
     private var lastTranscriptChunk = ""
 
@@ -79,6 +88,7 @@ class LiveVideoDescriptionService : Service() {
 
     override fun onDestroy() {
         stopSession("Đã dừng mô tả thời gian thực", stopSelfAfter = false)
+        setupExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -154,7 +164,14 @@ class LiveVideoDescriptionService : Service() {
             .takeIf(String::isNotBlank)
         val selectedModel = preferences.loadScreenDescriptionLiveModel()
         val activeModel = AppPreferences.resolveActiveScreenDescriptionLiveModel(selectedModel)
+        activeModelName = activeModel
         logger.log(2, TAG, "MODEL_SELECTED model=$activeModel modelFallback=false")
+        val duplexProcessor = if (activeMicEnabled && connectionMode != AiConnectionModeStore.MODE_AI_STUDIO) {
+            FullDuplexVoiceProcessor(this, logger, tag = "LiveDescVoice")
+        } else {
+            null
+        }
+        voiceProcessor = duplexProcessor
         val player = StreamingPcmPlayer(
             sampleRate = 24_000,
             bufferBytes = settings.translatedBufferBytes,
@@ -163,6 +180,9 @@ class LiveVideoDescriptionService : Service() {
             logger = logger,
             diagnosticName = "TranslatedPlayer-${settings.aiAudioStreamType}",
             burstPrimingBytes = 11_520,
+            onPlaybackPcmWritten = duplexProcessor?.let { proc ->
+                { data, offset, length, delayMs -> proc.onPlaybackPcm24k(data, offset, length, delayMs) }
+            },
         )
         runCatching {
             player.setVolume(settings.translatedVolume)
@@ -260,29 +280,44 @@ class LiveVideoDescriptionService : Service() {
                         return
                     }
                     runCatching {
-                        if (useCamera) cameraCapture?.start() else frameCapture?.start()
+                        setupExecutor.execute {
+                            if (stopping.get()) {
+                                logger.log(1, TAG, "FRAME_PIPELINE_CAPTURE_START_SKIP reason=service-stopping")
+                                return@execute
+                            }
+                            runCatching {
+                                if (useCamera) cameraCapture?.start() else frameCapture?.start()
+                            }
+                                .onSuccess {
+                                    if (stopping.get()) return@onSuccess
+                                    logger.log(
+                                        2,
+                                        TAG,
+                                        "FRAME_PIPELINE_CAPTURE_ACTIVE setupCallback=$callbackIndex " +
+                                            "dispatchesBeforeStart=${frameDispatchSeq.get()}",
+                                    )
+                                    publish("Đang mô tả thời gian thực", running = true)
+                                    if (activeMicEnabled && selectedBackend != "ai_studio") startMicCapture()
+                                    logger.log(
+                                        2,
+                                        TAG,
+                                        "LIVE_READY model=$activeModel screen=true micInput=$activeMicEnabled " +
+                                            "audioOutput=true language=$outputLanguage connectionMode=$connectionMode backend=$selectedBackend " +
+                                                "promptSource=${if (customPrompt == null) "default" else "custom"} " +
+                                            "promptChars=${customPrompt?.length ?: 0}",
+                                    )
+                                }
+                                .onFailure {
+                                    if (!stopping.get()) {
+                                        failSession("Không bắt đầu được screen capture: ${it.message ?: it.javaClass.simpleName}", it)
+                                    }
+                                }
+                        }
+                    }.onFailure {
+                        if (!stopping.get()) {
+                            failSession("Không lập lịch được khởi tạo screen capture: ${it.message ?: it.javaClass.simpleName}", it)
+                        }
                     }
-                        .onSuccess {
-                            logger.log(
-                                2,
-                                TAG,
-                                "FRAME_PIPELINE_CAPTURE_ACTIVE setupCallback=$callbackIndex " +
-                                    "dispatchesBeforeStart=${frameDispatchSeq.get()}",
-                            )
-                            publish("Đang mô tả thời gian thực", running = true)
-                            if (activeMicEnabled && selectedBackend != "ai_studio") startMicCapture()
-                            logger.log(
-                                2,
-                                TAG,
-                                "LIVE_READY model=$activeModel screen=true micInput=$activeMicEnabled " +
-                                    "audioOutput=true language=$outputLanguage connectionMode=$connectionMode backend=$selectedBackend " +
-                                        "promptSource=${if (customPrompt == null) "default" else "custom"} " +
-                                    "promptChars=${customPrompt?.length ?: 0}",
-                            )
-                        }
-                        .onFailure {
-                            failSession("Không bắt đầu được screen capture: ${it.message ?: it.javaClass.simpleName}", it)
-                        }
                 }
 
                 override fun onAudio(pcm24kMono: ByteArray) {
@@ -450,10 +485,17 @@ class LiveVideoDescriptionService : Service() {
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
         )
+        val processor = voiceProcessor
+        val useSoftwareAec3 = processor?.isAec3Active == true
+        val audioSource = if (useSoftwareAec3) {
+            MediaRecorder.AudioSource.VOICE_RECOGNITION
+        } else {
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        }
         val bufferSize = maxOf(minBuf, 3_200 * 2)
         val recorder = runCatching {
             AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                audioSource,
                 sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
@@ -468,26 +510,59 @@ class LiveVideoDescriptionService : Service() {
             logger.log(1, TAG, "AudioRecord không sẵn sàng")
             return
         }
-        if (AcousticEchoCanceler.isAvailable()) {
+        if (!useSoftwareAec3 && AcousticEchoCanceler.isAvailable()) {
             micEchoCanceler = runCatching {
                 AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
             }.getOrNull()
         }
+        if (NoiseSuppressor.isAvailable()) {
+            micNoiseSuppressor = runCatching {
+                NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
+            }.getOrNull()
+        }
         micRecord = recorder
         recorder.startRecording()
+        val emitSilenceWhenIdle = activeModelName == GeminiLiveDuplexScreenClient.MODEL
         val thread = Thread({
-            val chunk = ByteArray(3_200)
+            // Read 20 ms (640 bytes @ 16 kHz) for low-latency AEC3/VAD and batch up to 100 ms on wire
+            val chunk = ByteArray(640)
+            val sendBuf = java.io.ByteArrayOutputStream(3_200)
             while (!stopping.get() && !Thread.currentThread().isInterrupted) {
                 val read = recorder.read(chunk, 0, chunk.size)
                 if (read > 0) {
-                    val data = if (read == chunk.size) chunk.copyOf() else chunk.copyOf(read)
-                    liveClient?.sendAudioChunk(data)
+                    if (processor != null) {
+                        val decision = processor.processCapturePcm16k(
+                            pcm16kMono = chunk,
+                            length = read,
+                            emitSilenceWhenIdle = emitSilenceWhenIdle,
+                        )
+                        decision.pcm16kToSend?.let { payload ->
+                            sendBuf.write(payload)
+                            if (sendBuf.size() >= 3_200 || decision.speechJustStarted || decision.speechJustEnded) {
+                                liveClient?.sendAudioChunk(sendBuf.toByteArray())
+                                sendBuf.reset()
+                            }
+                        } ?: run {
+                            if (sendBuf.size() > 0) {
+                                liveClient?.sendAudioChunk(sendBuf.toByteArray())
+                                sendBuf.reset()
+                            }
+                        }
+                    } else {
+                        val data = if (read == chunk.size) chunk.copyOf() else chunk.copyOf(read)
+                        liveClient?.sendAudioChunk(data)
+                    }
                 }
             }
         }, "LiveDescMicCapture").apply { isDaemon = true }
         micThread = thread
         thread.start()
-        logger.log(2, TAG, "MIC_CAPTURE_ACTIVE sampleRate=16000 aec=${micEchoCanceler != null}")
+        logger.log(
+            2,
+            TAG,
+            "MIC_CAPTURE_ACTIVE sampleRate=16000 aec3=$useSoftwareAec3 hwAec=${micEchoCanceler != null} " +
+                "ns=${micNoiseSuppressor != null} sileroVad=${processor?.isVadActive == true}",
+        )
     }
 
     private fun stopMicCapture() {
@@ -497,10 +572,16 @@ class LiveVideoDescriptionService : Service() {
         val aec = micEchoCanceler
         micEchoCanceler = null
         runCatching { aec?.release() }
+        val ns = micNoiseSuppressor
+        micNoiseSuppressor = null
+        runCatching { ns?.release() }
         val recorder = micRecord
         micRecord = null
         runCatching { recorder?.stop() }
         runCatching { recorder?.release() }
+        val proc = voiceProcessor
+        voiceProcessor = null
+        runCatching { proc?.close() }
         activeMicEnabled = false
     }
 

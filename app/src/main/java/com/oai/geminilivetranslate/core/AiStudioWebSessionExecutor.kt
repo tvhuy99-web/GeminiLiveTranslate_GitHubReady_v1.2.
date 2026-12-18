@@ -36,7 +36,6 @@ import com.oai.geminilivetranslate.network.AiStudioNativeTapController
 import org.json.JSONObject
 import org.json.JSONTokener
 
-
 @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
 class AiStudioWebSessionExecutor(
     context: Context,
@@ -161,7 +160,6 @@ class AiStudioWebSessionExecutor(
             }
         }
     }
-
 
     fun selectModel(modelId: String, callback: (Boolean, String) -> Unit) {
         main.post {
@@ -295,7 +293,6 @@ class AiStudioWebSessionExecutor(
                     main.postDelayed({ pollAttachment(token) }, 350L)
                 }, 120L)
             } else {
-
 
                 val expose = "JSON.stringify(window.__AIS_R11_SUPPORT__&&window.__AIS_R11_SUPPORT__.attachFile?window.__AIS_R11_SUPPORT__.attachFile():({ok:false,error:'r11-attach-not-installed'}))"
                 webView.evaluateJavascript(expose) { exposed ->
@@ -733,7 +730,6 @@ class AiStudioWebSessionExecutor(
             return
         }
         if (sttModeModel != null && result.ok) {
-            // The normalized preview is truncated. Wait for the dedicated STT result.
             if (result.modelText.isNotBlank() || !result.complete) return
             events?.onLog("R28_STT_NETWORK_COMPLETE_EMPTY", "seq=$requestSeq status=${result.status} phase=${result.phase}; waiting for dedicated STT DOM result")
             return

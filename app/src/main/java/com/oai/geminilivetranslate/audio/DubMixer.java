@@ -7,7 +7,6 @@ import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.util.List;
 
-/** Mix on the output clock after playback speed conversion. Only one speech clip is resident. */
 public final class DubMixer {
     public static final class Clip {
         final long startUs, duckUs;
@@ -46,7 +45,7 @@ public final class DubMixer {
         this.rate = rate;
         this.smoothMode = smoothMode;
         this.currentGain = original;
-        int rampFrames = Math.max(1, rate / 50); // ~20ms smooth ducking transition
+        int rampFrames = Math.max(1, rate / 50);
         this.gainStep = Math.abs(original - ducked) / rampFrames;
     }
 
@@ -62,7 +61,7 @@ public final class DubMixer {
                     try {
                         load(clip.file);
                         start = frame;
-                        long realDuckUs = (long) samples.length * 1_000_000L / speechRate + 10_000_000L; // Hold ducked 10s without pumping
+                        long realDuckUs = (long) samples.length * 1_000_000L / speechRate + 10_000_000L;
                         duckUntil = Math.max(duckUntil, nowUs + realDuckUs);
                     } catch (IOException ignored) {
                         samples = null;

@@ -20,7 +20,6 @@ internal object MediaConversion {
         return listOf("-protocol_whitelist", "saf", "-i", source)
     }
 
-    // Let the native writer close its files before deleting this job's workspace.
     suspend fun run(args: List<String>, failure: String) {
         currentCoroutineContext().ensureActive()
         val finished = CompletableDeferred<Boolean>()

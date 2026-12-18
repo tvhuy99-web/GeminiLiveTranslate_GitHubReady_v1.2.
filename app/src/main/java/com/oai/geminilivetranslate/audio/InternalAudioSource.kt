@@ -32,7 +32,7 @@ class InternalAudioSource(
     private val discardBufferedOnResume = AtomicBoolean(false)
     @Volatile private var recorder: AudioRecord? = null
 
-    @SuppressLint("MissingPermission") // Permission is checked immediately below.
+    @SuppressLint("MissingPermission")
     override suspend fun run(listener: AudioSource.Listener) {
         requireRecordAudioPermission()
         val projectionCallback = object : MediaProjection.Callback() {
@@ -130,7 +130,7 @@ class InternalAudioSource(
         }
     }
 
-    @SuppressLint("MissingPermission") // run() verifies RECORD_AUDIO before calling this helper.
+    @SuppressLint("MissingPermission")
     private fun createRecorder(capture: AudioPlaybackCaptureConfiguration): Pair<AudioRecord, CaptureConfig> {
         val candidates = listOf(
             CaptureConfig(48_000, AudioFormat.CHANNEL_IN_STEREO, 2),

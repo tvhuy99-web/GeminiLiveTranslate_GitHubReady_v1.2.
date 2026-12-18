@@ -5,7 +5,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.regex.Pattern;
 
-/** Only explicit sentence endings in Gemini's text can close a timed caption. */
 public final class GeminiSentences {
     private GeminiSentences() {}
 
@@ -24,7 +23,6 @@ public final class GeminiSentences {
     private static final Pattern END = Pattern.compile("[.!?…。！？؟।॥]+[\"'”’»）)\\]」』]*$");
     private static final Pattern SEPARATOR = Pattern.compile("[\\p{P}\\p{Z}\\s]*");
 
-    /** Match in response order, never searching past an unaccounted word. */
     public static List<Span> align(String text, List<Span> words) {
         if (words.isEmpty()) return Collections.emptyList();
         List<Span> sentences = new ArrayList<>();
@@ -46,7 +44,6 @@ public final class GeminiSentences {
                 }
                 from++;
             }
-            // Punctuation may belong to the preceding annotation or only to content.text.
             int boundary = from;
             while (boundary > cursor && Character.isWhitespace(text.charAt(boundary - 1))) boundary--;
             while (boundary > cursor && "“‘«（([「『".indexOf(text.charAt(boundary - 1)) >= 0) boundary--;
@@ -65,7 +62,6 @@ public final class GeminiSentences {
         }
         if (!SEPARATOR.matcher(text).region(cursor, text.length()).matches()) return Collections.emptyList();
         String tail = text.substring(sentenceStart).trim();
-        // No implicit closing cue at EOF and no partial SRT if the mapping is incomplete.
         if (!END.matcher(tail).find()) return Collections.emptyList();
         sentences.add(new Span(tail, startMs, lastEnd));
         return sentences;

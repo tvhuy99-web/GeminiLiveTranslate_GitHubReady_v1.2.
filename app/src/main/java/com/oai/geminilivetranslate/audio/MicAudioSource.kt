@@ -26,7 +26,7 @@ class MicAudioSource(
     private var echoCanceler: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
 
-    @SuppressLint("MissingPermission") // Permission is checked immediately below.
+    @SuppressLint("MissingPermission")
     override suspend fun run(listener: AudioSource.Listener) {
         try {
             requireRecordAudioPermission()
@@ -91,7 +91,7 @@ class MicAudioSource(
         }
     }
 
-    @SuppressLint("MissingPermission") // run() verifies RECORD_AUDIO before calling this helper.
+    @SuppressLint("MissingPermission")
     private fun createRecorder(): Pair<AudioRecord, CaptureConfig> {
         val candidates = listOf(
             CaptureConfig(16_000, AudioFormat.CHANNEL_IN_MONO, 1),

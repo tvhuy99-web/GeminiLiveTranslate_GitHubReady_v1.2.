@@ -933,7 +933,6 @@ object AiStudioWebSessionR19ScreenVideoBridge {
         immediate.enabled.click();
         return {ok:true,via:'run-button',tag:tag(best)};
       }
-      // Angular enables the Run button on a subsequent change-detection tick after the input event.
       state.domHeartbeatInProgress=true;
       let tries=0;
       const poll=function(){

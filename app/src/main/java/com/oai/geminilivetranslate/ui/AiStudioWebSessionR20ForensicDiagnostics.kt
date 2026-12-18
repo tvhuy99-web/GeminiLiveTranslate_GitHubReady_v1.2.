@@ -1,6 +1,5 @@
 package com.oai.geminilivetranslate.ui
 
-/** Lean, error-only diagnostics for AI Studio screen-description WebView sessions. */
 object AiStudioWebSessionR20ForensicDiagnostics {
     const val VERSION = "2026-09-18-r20.3-error-only-lean-forensic"
     const val PREVIOUS_VERSION = "2026-09-18-r20.2-compact-high-signal-forensic"

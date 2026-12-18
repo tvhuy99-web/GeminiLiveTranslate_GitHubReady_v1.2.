@@ -1,6 +1,5 @@
 package com.oai.geminilivetranslate.audio
 
-/** The suffix comes from the source, never from the temporary transcription file. */
 internal enum class MediaFormatPlan(
     val mime: String,
     val encoder: String,

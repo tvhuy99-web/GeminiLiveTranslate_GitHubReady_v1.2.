@@ -17,21 +17,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-/**
- * Dedicated Gemini Live client for visual-only, real-time screen description.
- *
- * Important invariant: this client has no audio-input API. Model audio output stays enabled.
- *
- * Gemini Live video frames do not start reasoning by themselves, so every server-bound frame is
- * immediately followed by a short text heartbeat. A second pair is never sent until the previous
- * model turn reports turnComplete. Frames captured while the model is speaking replace one local
- * pending frame, so stale visual frames never build up in the WebSocket queue.
- *
- * Live WebSocket connections are periodically rotated by the server. Session resumption is always
- * enabled, the newest resumable handle is retained in memory, and GoAway rotates only after the
- * current model turn completes. Screen capture and output audio therefore stay alive across the
- * WebSocket replacement instead of ending the user session at the connection lifetime boundary.
- */
 internal class GeminiScreenDescriptionLiveClient(
     private val apiKey: String,
     private val outputLanguage: String,
@@ -220,11 +205,6 @@ internal class GeminiScreenDescriptionLiveClient(
     private fun isCurrentConnection(generation: Long): Boolean =
         !explicitlyClosed.get() && connectionGeneration.get() == generation
 
-    /**
-     * Accepts the newest JPEG screen frame. If the model is idle the frame is sent immediately
-     * with its text heartbeat. If the model is still speaking or the socket is rotating, only the
-     * newest local frame is kept. There is intentionally no audio-input method in this client.
-     */
     fun sendAudioChunk(pcm16kMono: ByteArray): SendResult {
         if (explicitlyClosed.get()) return SendResult.CLOSED
         if (!setupComplete.get()) return SendResult.NOT_READY
@@ -301,8 +281,6 @@ internal class GeminiScreenDescriptionLiveClient(
 
         if (proactiveVideo) return SendResult.SENT
 
-        // Keep the frame and its trigger adjacent in WebSocket order. Once the frame was accepted,
-        // the tiny heartbeat is intentionally not rejected by the frame backpressure threshold.
         val heartbeatResult = sendHeartbeatDirect()
         if (heartbeatResult != SendResult.SENT) {
             turnInFlight.set(false)
@@ -381,8 +359,6 @@ internal class GeminiScreenDescriptionLiveClient(
 
             val serverContent = root.optJSONObject("serverContent") ?: return@parse
             if (serverContent.optBoolean("interrupted", false)) {
-                // Gemini documents interrupted -> turnComplete. Flush stale output now, but keep the
-                // turn gate closed until turnComplete so a new heartbeat cannot race the old turn.
                 listener.onInterrupted()
             }
 
@@ -508,8 +484,6 @@ internal class GeminiScreenDescriptionLiveClient(
                 "pendingFrame=${latestPendingFrame.get() != null}",
         )
 
-        // openConnection increments connectionGeneration before the old socket is closed, so late
-        // callbacks from the superseded socket are ignored and cannot terminate the resumed session.
         openConnection(resumptionHandle = handle, reason = reason)
         val replacement = socket
         if (oldSocket != null && oldSocket !== replacement) {

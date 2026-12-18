@@ -198,7 +198,7 @@ object VoiceAndContextDialog {
                         if (!ScreenControlAccessibilityService.isEnabled(activity)) {
                             AlertDialog.Builder(activity)
                                 .setTitle("Bật dịch vụ điều khiển màn hình")
-                                .setMessage("Để ứng dụng có thể chạm và vuốt trực tiếp trên màn hình (kể cả giao diện không tiếp cận), hãy bật mục "Gemini Live - Điều khiển màn hình" trong Cài đặt Trợ năng của Android.")
+                                .setMessage("Để ứng dụng có thể chạm và vuốt trực tiếp trên màn hình (kể cả giao diện không tiếp cận), hãy bật mục 'Gemini Live - Điều khiển màn hình' trong Cài đặt Trợ năng của Android.")
                                 .setNegativeButton("Để sau", null)
                                 .setPositiveButton("Mở Cài đặt Trợ năng") { _, _ ->
                                     ScreenControlAccessibilityService.openAccessibilitySettings(activity)

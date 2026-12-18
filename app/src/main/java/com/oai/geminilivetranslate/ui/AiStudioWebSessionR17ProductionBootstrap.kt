@@ -232,7 +232,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
     return true;
   }
   function voiceWordRegex(v){
-    return new RegExp('(?:^|[^a-z])'+String(v||'').trim().toLowerCase().replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?:$|[^a-z])');
+    return new RegExp('(?:^|[^a-z])'+String(v||'').trim().toLowerCase().replace(/[^a-z0-9_-]/g,'')+'(?:$|[^a-z])');
   }
   function findVoiceOption(snapshot,voice){
     const rx=voiceWordRegex(voice);

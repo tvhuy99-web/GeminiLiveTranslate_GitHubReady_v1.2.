@@ -40,6 +40,9 @@ class ScreenFrameCapture(
 
     private val imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
     private var virtualDisplay: VirtualDisplay? = null
+    // Keep the network frame interval, but allow a requested frame through the static filter.
+    private val refresh = AtomicBoolean()
+    fun requestRefresh() { refresh.set(true) }
     private var lastFrameAt = 0L
     private var lastDeliveredAt = 0L
     private var lastDeliveredLuma: ByteArray? = null
@@ -166,7 +169,7 @@ class ScreenFrameCapture(
 
             val lumaSignature = extractLumaSignature(image)
             val previousLuma = lastDeliveredLuma
-            if (lumaSignature != null && previousLuma != null &&
+            if (!refresh.getAndSet(false) && lumaSignature != null && previousLuma != null &&
                 now - lastDeliveredAt < STATIC_KEEPALIVE_MS &&
                 isStaticFrame(previousLuma, lumaSignature)
             ) {

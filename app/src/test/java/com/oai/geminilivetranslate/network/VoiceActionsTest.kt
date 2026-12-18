@@ -1,104 +1,17 @@
 package com.oai.geminilivetranslate.network
 
 import com.oai.geminilivetranslate.actions.ScreenCommand
-import com.oai.geminilivetranslate.actions.ScreenCommand.Item
+import com.oai.geminilivetranslate.actions.ScreenSnapshot
+import com.oai.geminilivetranslate.actions.VoiceTurn
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
 class VoiceActionsTest {
-    @Test fun explicitVoiceCommands() {
-        assertEquals("tap:open", ScreenCommand.parse("Nhấn vào nút OPEN cho tôi."))
-        assertEquals("tap:mở", ScreenCommand.parse("Bấm Mở"))
-        assertEquals("tap:open", ScreenCommand.parse("tap Open"))
-        assertEquals("scroll_down", ScreenCommand.parse("Cuộn xuống!"))
-        assertEquals("scroll_up", ScreenCommand.parse("Scroll up"))
-        assertEquals("back", ScreenCommand.parse("Quay lại"))
-    }
-
-    @Test fun rejectIndirectAndSensitiveRequests() {
-        listOf("Open", "Đừng nhấn Open", "Có nên nhấn Open?", "Nhấn Xóa", "Nhấn Gửi",
-            "tap pay", "Nhấn Open rồi nhấn Next", "click 112,99", "bấm đồng ý",
-            "Nhấn Open?", "Chữ trên màn hình là nhấn Open").forEach {
-            assertNull(it, ScreenCommand.parse(it))
-        }
-    }
-
-    @Test fun exactLabelAndStablePositionRequired() {
-        val a = Item("open", .7f, .8f)
-        assertEquals(a, ScreenCommand.target(listOf(a), "open"))
-        assertNull(ScreenCommand.target(listOf(a, a.copy(x = .3f)), "open"))
-        assertNull(ScreenCommand.target(listOf(a.copy(label = "open link")), "open"))
-        assertNull(ScreenCommand.target(listOf(a.copy(y = .99f)), "open"))
-        assertTrue(ScreenCommand.same(a, a.copy(x = .701f)))
-        assertFalse(ScreenCommand.same(a, a.copy(y = .6f)))
-        assertFalse(ScreenCommand.same(a, a.copy(label = "close")))
-    }
-
-    @Test fun referencesRequireASingleMention() {
-        val a = Item("open", .7f, .8f)
-        val b = Item("cancel", .3f, .8f)
-        assertEquals("refer", ScreenCommand.parse("Nhấn nút đó"))
-        assertEquals(a, ScreenCommand.reference(listOf(a, b), "Có nút Open."))
-        assertNull(ScreenCommand.reference(listOf(a, b), "Open, Cancel"))
-        assertNull(ScreenCommand.reference(listOf(a, a), "Open"))
-        assertNull(ScreenCommand.reference(listOf(a), "reopen"))
-    }
-
-    @Test fun rejectProtectedScenesEvenWithAnAllowedLabel() {
-        val open = Item("open", .4f, .3f)
-        assertFalse(ScreenCommand.restricted(listOf(open)))
-        assertTrue(ScreenCommand.restricted(listOf(open, Item("nhập mật khẩu", .5f, .6f))))
-        assertTrue(ScreenCommand.restricted(listOf(Item("payment details", .5f, .6f))))
-    }
-
-    @Test fun rejectIncompleteOrUntrustedToolArguments() {
-        val args = JSONObject().put("command", "Nhấn Open")
-        assertEquals("tap:open", VoiceTool.command(JSONObject().put("args", args), false))
-        assertEquals("tap:open", VoiceTool.command(JSONObject().put("arguments", args.toString()), true))
-        assertNull(VoiceTool.command(JSONObject(), false))
-        assertNull(VoiceTool.command(JSONObject().put("args", JSONObject.NULL), false))
-        assertNull(VoiceTool.command(JSONObject().put("arguments", "{"), true))
-        assertNull(VoiceTool.command(JSONObject().put("args", args.put("x", 85)), false))
-        assertNull(VoiceTool.command(JSONObject().put("args", JSONObject().put("command", 5)), false))
-    }
-
-    @Test fun controlsNeverSendCustomOrDefaultInstructions() {
-        for (prompt in listOf(null, "Chỉ kể chuyện. Không thực hiện thao tác.")) {
-            val duplex = JSONObject(GeminiLiveDuplexScreenClient.createInteractionMessage(
-                "vi", customPrompt = prompt, controls = true,
-            ))
-            assertFalse(duplex.has("system_instruction"))
-            assertEquals(1, duplex.getJSONArray("tools").length())
-            for (model in listOf("gemini-live-1", "gemini-4-live")) {
-                for (proactive in listOf(true, false)) {
-                    val setup = JSONObject(GeminiScreenDescriptionLiveClient.createSetupMessage(
-                        "vi", customPrompt = prompt, model = model, proactiveVideo = proactive, controls = true,
-                    )).getJSONObject("setup")
-                    assertFalse(setup.has("systemInstruction"))
-                    assertFalse(setup.has("proactivity"))
-                    assertEquals(1, setup.getJSONArray("tools").length())
-                    if (prompt != null) assertFalse(setup.toString().contains(prompt))
-                }
-            }
-            if (prompt != null) assertFalse(duplex.toString().contains(prompt))
-        }
-    }
-
-    @Test fun descriptionModeRetainsSavedPromptAndVideoSetting() {
-        val saved = "Mô tả bằng tiếng Việt"
-        val duplex = JSONObject(GeminiLiveDuplexScreenClient.createInteractionMessage("vi", customPrompt = saved))
-        assertEquals(saved, duplex.getString("system_instruction"))
-        for (model in listOf("gemini-live-1", "gemini-4-live")) {
-            val setup = JSONObject(GeminiScreenDescriptionLiveClient.createSetupMessage(
-                "vi", customPrompt = saved, model = model, proactiveVideo = true,
-            )).getJSONObject("setup")
-            assertEquals(saved, setup.getJSONObject("systemInstruction")
-                .getJSONArray("parts").getJSONObject(0).getString("text"))
-            assertTrue(setup.getJSONObject("proactivity").getBoolean("proactiveVideo"))
-            assertFalse(setup.has("tools"))
-        }
-    }
+    private val names = setOf("tap", "double_tap", "long_press", "swipe", "back", "home",
+        "get_screen_map", "refresh_screen")
+    private fun action(name: String, args: String = "{}") = VoiceTool.command(
+        JSONObject().put("name", name).put("arguments", args), true)
 
     @Test fun noToolsInDefaultSessions() {
         val bidi = JSONObject(GeminiScreenDescriptionLiveClient.createSetupMessage("vi")).getJSONObject("setup")
@@ -108,32 +21,123 @@ class VoiceActionsTest {
         assertFalse(live.has("tools"))
     }
 
-    @Test fun bothBidiModelsUseSameVoiceTool() {
+    @Test fun bothProtocolsDeclareEightToolsWithIndependentInstruction() {
+        val custom = "Lời nhắc mô tả riêng"
+        val duplex = JSONObject(GeminiLiveDuplexScreenClient.createInteractionMessage(
+            "vi", customPrompt = custom, controls = true))
+        assertEquals(VoiceTool.GUIDE, duplex.getString("system_instruction"))
+        assertFalse(duplex.toString().contains(custom))
+        val live = duplex.getJSONArray("tools")
+        assertEquals(names, (0 until live.length()).map { live.getJSONObject(it).getString("name") }.toSet())
         for (model in listOf("gemini-live-1", "gemini-4-live")) {
-            val setup = JSONObject(GeminiScreenDescriptionLiveClient.createSetupMessage(
-                "vi", model = model, controls = true,
-            )).getJSONObject("setup")
-            assertEquals("models/$model", setup.getString("model"))
-            assertTrue(setup.has("inputAudioTranscription"))
-            val fn = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations").getJSONObject(0)
-            assertEquals("screen_action", fn.getString("name"))
-            assertFalse(setup.toString().contains("Bạn chỉ nhận thông tin hình ảnh"))
+            for (proactive in listOf(true, false)) {
+                val setup = JSONObject(GeminiScreenDescriptionLiveClient.createSetupMessage(
+                    "vi", customPrompt = custom, model = model, proactiveVideo = proactive, controls = true,
+                )).getJSONObject("setup")
+                assertFalse(setup.has("proactivity"))
+                assertTrue(setup.has("inputAudioTranscription"))
+                assertEquals(VoiceTool.GUIDE, setup.getJSONObject("systemInstruction")
+                    .getJSONArray("parts").getJSONObject(0).getString("text"))
+                assertFalse(setup.toString().contains(custom))
+                val fns = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
+                assertEquals(names, (0 until fns.length()).map { fns.getJSONObject(it).getString("name") }.toSet())
+            }
         }
-        val reply = JSONObject(VoiceTool.respond(false, "42", "blocked"))
-            .getJSONObject("toolResponse").getJSONArray("functionResponses").getJSONObject(0)
-        assertEquals("42", reply.getString("id"))
-        assertEquals("blocked", reply.getJSONObject("response").getString("status"))
     }
 
-    @Test fun duplexUsesInteractionEvents() {
-        val live = JSONObject(GeminiLiveDuplexScreenClient.createInteractionMessage("vi", controls = true))
-        val fn = live.getJSONArray("tools").getJSONObject(0)
-        assertEquals("function", fn.getString("type"))
-        assertEquals("screen_action", fn.getString("name"))
-        assertEquals("command", fn.getJSONObject("parameters").getJSONArray("required").getString(0))
-        val reply = JSONObject(VoiceTool.respond(true, "42", "sent_unverified"))
-        assertEquals("function_result", reply.getString("event_type"))
-        assertEquals("42", reply.getString("call_id"))
-        assertEquals("sent_unverified", reply.getJSONObject("result").getString("status"))
+    @Test fun savedPromptSurvivesOutsideControls() {
+        val saved = "Mô tả bằng tiếng Việt"
+        val duplex = JSONObject(GeminiLiveDuplexScreenClient.createInteractionMessage("vi", customPrompt = saved))
+        assertEquals(saved, duplex.getString("system_instruction"))
+        val setup = JSONObject(GeminiScreenDescriptionLiveClient.createSetupMessage(
+            "vi", customPrompt = saved, proactiveVideo = true)).getJSONObject("setup")
+        assertEquals(saved, setup.getJSONObject("systemInstruction")
+            .getJSONArray("parts").getJSONObject(0).getString("text"))
+        assertTrue(setup.getJSONObject("proactivity").getBoolean("proactiveVideo"))
+    }
+
+    @Test fun bothWireEncodingsAndToolNames() {
+        val point = JSONObject().put("x", 127).put("y", 987)
+        for (name in listOf("tap", "double_tap", "long_press")) {
+            val cmd = action(name, point.toString())
+            assertEquals(name, cmd?.name)
+            assertEquals(cmd, VoiceTool.command(JSONObject().put("name", name).put("args", point), false))
+            assertEquals(127, cmd!!.x)
+            assertEquals(987, cmd.y)
+        }
+        for (name in listOf("home", "back", "refresh_screen", "get_screen_map")) {
+            assertEquals(name, VoiceTool.command(JSONObject().put("name", name), true)?.name)
+        }
+    }
+
+    @Test fun responseKeepsActualNameAndId() {
+        val result = JSONObject().put("status", "ok")
+        val d = JSONObject(VoiceTool.respond(true, "42", "tap", result))
+        assertEquals("tap", d.getString("name"))
+        assertEquals("42", d.getString("call_id"))
+        val b = JSONObject(VoiceTool.respond(false, "p", "swipe", result))
+            .getJSONObject("toolResponse").getJSONArray("functionResponses").getJSONObject(0)
+        assertEquals("swipe", b.getString("name"))
+        assertEquals("p", b.getString("id"))
+    }
+
+    @Test fun scaledScreenEndpointsAndDrag() {
+        assertEquals(0f, ScreenCommand.pixel(0, 1080), .01f)
+        assertEquals(1079f, ScreenCommand.pixel(1000, 1080), .01f)
+        assertEquals(1206.5f, ScreenCommand.pixel(500, 2414), .01f)
+        val cmd = action("swipe", """{"x1":100,"y1":950,"x2":750,"y2":200,"duration":560}""")
+        assertEquals(ScreenCommand("swipe",100,950,750,200,560L), cmd)
+    }
+
+    @Test fun invalidArgumentsCannotBecomeGestures() {
+        for (args in listOf("{}","{","""{"x":-1,"y":22}""","""{"x":1001,"y":22}""",
+            """{"x":"3","y":100}""","""{"x":1.5,"y":45}""","""{"x":50,"y":null}""",
+            """{"x":10,"y":400,"command":"other"}""")) assertNull(action("tap", args))
+        assertNull(action("long_press", """{"x":10,"y":20,"duration":40000}"""))
+        assertNull(action("swipe", """{"x1":100,"y1":50}"""))
+        assertNull(action("screen_action"))
+        assertNull(action("home", """{"x":10}"""))
+    }
+
+    @Test fun speechCanBeFreeFormButIsConsumedOnce() {
+        val v = VoiceTurn()
+        assertFalse(v.available(0))
+        for (speech in listOf("Cái hình bên cạnh đấy, chạm vào giúp mình", "その絵を押して", "Slide the red dot left")) {
+            v.hear(speech, 2000)
+            assertTrue(v.available(2001))
+            assertFalse(v.consume())
+            assertFalse(v.available(2002))
+        }
+        v.hear("hello", 4000)
+        assertFalse(v.available(20000))
+        assertTrue(v.hear("Dừng lại!", 20001))
+        assertFalse(v.available(20001))
+    }
+
+    @Test fun sensitiveConfirmationCannotMoveToAnotherTarget() {
+        val v = VoiceTurn()
+        v.hear("Xác nhận.", 5000)
+        assertTrue(v.consume())
+        assertFalse(v.consume())
+        val a = ScreenCommand("tap", 120, 400)
+        assertTrue(a.sameTarget(ScreenCommand("tap", 121, 399)))
+        assertFalse(a.sameTarget(ScreenCommand("tap", 221, 400)))
+        assertFalse(a.sameTarget(ScreenCommand("double_tap", 120, 400)))
+        assertTrue(ScreenCommand.privateScreen("Nhập MẬT KHẨU"))
+        assertTrue(ScreenCommand.needsConfirmation("Thanh toán"))
+    }
+
+    @Test fun imageOnlyWithNoOcrCanPassButMovedTargetAndRotationFail() {
+        val n = ScreenSnapshot.SIDE
+        val data = IntArray(n * n) { 0x888888 }
+        val a = ScreenSnapshot(573, 1280, data)
+        val tap = ScreenCommand("tap", 500, 500)
+        assertTrue(a.matches(ScreenSnapshot(1080, 2414, data), tap))
+        assertFalse(a.matches(ScreenSnapshot(2414, 1080, data), tap))
+        val changed = data.copyOf()
+        for (i in 43..53) for (j in 43..53) changed[i*n+j] = 0
+        assertFalse(a.matches(ScreenSnapshot(1080, 2414, changed), tap))
+        assertTrue(a.matches(ScreenSnapshot(1080, 2414, changed), ScreenCommand("tap", 75, 95)))
+        assertFalse(a.matches(ScreenSnapshot(1080, 2414, IntArray(n*n)), tap))
     }
 }

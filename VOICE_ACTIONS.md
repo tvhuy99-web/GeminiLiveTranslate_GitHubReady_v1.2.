@@ -1,30 +1,23 @@
-# Điều khiển bằng giọng nói trong chế độ mô tả màn hình
+# Điều khiển màn hình bằng giọng nói
 
-Tính năng thử nghiệm, mặc định tắt. Dùng Android 11 trở lên, Gemini API Key và một trong ba mô hình Gemini Live 1, Gemini 4 Live hoặc Gemini Live Duplex 1. AI Studio WebView, camera và các chế độ dịch giữ nguyên chức năng cũ.
+Bản thử cho Android 11 trở lên, qua API Key với Gemini Live 1, Gemini 4 Live hoặc Gemini Live Duplex 1. Chế độ dịch, camera và AI Studio WebView không điều khiển điện thoại.
 
 ## Bắt đầu
 
-1. Chọn mô tả thời gian thực, mở **Giọng & lời nhắc mô tả trực tiếp**.
-2. Bật **Điều khiển màn hình bằng giọng nói**. Ứng dụng chọn micro, bỏ chọn camera và ẩn lời nhắc mô tả. Phiên điều khiển chỉ khai báo công cụ, không gửi lời nhắc mặc định, tùy chỉnh hay yêu cầu tự mô tả định kỳ. Tắt điều khiển để dùng lại lời nhắc đã lưu. Trong cài đặt trợ năng, bật **Gemini Live – Điều khiển màn hình** rồi quay về ứng dụng, bấm OK. Nếu cần, mở lại hộp thoại để kiểm tra thiết lập.
-3. Bắt đầu phiên mới, cấp quyền micro và chia sẻ toàn màn hình. Mở ứng dụng cần thao tác. Chủ động hỏi “Trên màn hình có gì?” hoặc nói “Nhấn Open”, “Bấm nút Mở”, “Cuộn xuống”, “Cuộn lên” hoặc “Quay lại”. Có thể thử “Nhấn nút đó” nếu AI vừa nhắc đúng một nút trong bản đồ.
-4. Chọn **Dừng** trên thông báo để kết thúc phiên ngay trên máy. Tắt tùy chọn trong hộp thoại nếu không muốn sử dụng cho phiên kế tiếp. Có thể thu hồi quyền dịch vụ trong cài đặt Trợ năng.
+1. Trong mô tả thời gian thực, mở **Giọng & lời nhắc mô tả trực tiếp**. Bật **Điều khiển màn hình bằng giọng nói**. Ứng dụng chọn micro, bỏ chọn camera và giữ riêng lời nhắc mô tả đã lưu.
+2. Mở Trợ năng, bật **Gemini Live – Điều khiển màn hình**, quay lại và bấm OK. Bắt đầu một phiên mới, cho phép dùng micro và chia sẻ toàn màn hình.
+3. Mở ứng dụng cần điều khiển. Nói tự nhiên, ví dụ “Nhấn vào hình tròn xanh phía trên”, “Chạm đúp vào bức ảnh”, “Giữ vào biểu tượng đó một giây”, “Kéo thanh này sang trái” hoặc “Về màn hình chính”.
+4. Chọn **Dừng** trong thông báo để kết thúc phiên trên thiết bị. Lệnh nói “Dừng” có thể hủy yêu cầu còn chờ khi ứng dụng nhận được bản chép lời, không hoàn tác cử chỉ đã gửi.
 
-## Giới hạn
+## Cách hoạt động
 
-- Bản thử dùng chữ trên một dòng OCR riêng. Các nhãn hỗ trợ gồm Open/Mở, Close/Đóng, Cancel/Hủy, Back/Quay lại, Play/Phát, Pause/Tạm dừng, Search/Tìm kiếm, Settings/Cài đặt, Help/Trợ giúp, Home/Trang chủ, Menu, Show more/Xem thêm, Details/Chi tiết, Previous/Trước, Next/Tiếp theo. Nói đúng nhãn hiển thị. Chưa hỗ trợ biểu tượng không chữ, kéo thả hoặc nhập liệu.
-- Lệnh chỉ được xét khi lời nói đã chuyển thành văn bản khớp với yêu cầu của Gemini. Không xác thực danh tính người nói. Dùng tai nghe, tránh phát lệnh từ loa ngoài. Khi trùng nhãn, vị trí thay đổi hoặc thiếu ảnh kiểm tra, hãy chờ màn hình ổn định rồi thử lại. Cử chỉ hoàn tất chưa chứng minh ứng dụng đích đã phản hồi.
-- Dịch vụ nhận sự kiện cửa sổ và cử chỉ. Khi tính năng bật, ảnh mô tả và âm thanh vẫn truyền tới Gemini. Sơ đồ OCR và ảnh kiểm tra trước thao tác được xử lý trên điện thoại. Tránh màn hình có dữ liệu riêng tư, thanh toán, cấp quyền hoặc giao dịch. OCR không xác định chắc chắn một dòng chữ là nút. Khóa máy, phóng đại, ứng dụng cài đặt và màn hình bảo mật có thể chặn thao tác.
-- Tính năng không yêu cầu cây trợ năng của ứng dụng đích. Không có lớp phủ. Cử chỉ tổng hợp có thể bị TalkBack chuyển thành khám phá bằng chạm. Cần thử trên đúng thiết bị trước khi dùng thường xuyên.
+Gemini nhận ảnh, âm thanh và hướng dẫn ngắn ở VoiceTool.GUIDE. Tám công cụ gồm tap, double_tap, long_press, swipe, back, home, get_screen_map và refresh_screen. Tọa độ theo thang 0–1000 trên mỗi trục. Không có danh sách tên nút. Gemini có thể dùng hình ảnh ngay khi không có chữ. Sơ đồ OCR chỉ chứa tối đa 64 dòng kèm vị trí trung tâm, được cung cấp khi Gemini gọi công cụ. Làm mới yêu cầu chuyển khung hình kế tiếp qua luồng chia sẻ, vẫn giữ nhịp gửi tối đa một ảnh mỗi giây.
 
-## Kiểm tra phiên trong nhật ký
+Android kiểm tra có lời nói gần đây, cửa sổ, kích thước và ảnh mới ngay trước khi thực thi. Ảnh kiểm tra không truyền ra khỏi máy. Khi ứng dụng phát hiện thao tác nhạy cảm, người dùng cần nói “xác nhận” trong 20 giây để thực hiện lại đúng mục tiêu. Màn hình nhận diện được mật khẩu hoặc mã bí mật bị chặn thao tác chạm. Kiểm tra hình ảnh có thể sai, không xác thực danh tính người nói. Hãy dùng tai nghe và tránh chia sẻ dữ liệu riêng tư, màn hình đăng nhập hoặc giao dịch. Không dựa vào ứng dụng để xử lý thanh toán.
 
-- Phiên có điều khiển hiển thị `screenAction=true promptSource=none promptChars=0` ở dòng LIVE_READY.
-- Dòng `VOICE_ACTION result=...` cho biết kết quả xử lý yêu cầu. `unsupported_command` là lệnh ngoài phạm vi hỗ trợ, `repeat_direct_command` là chưa khớp lời nói, `missing_or_ambiguous` là không xác định được một nút duy nhất. `sent_unverified` nghĩa là đã gửi thao tác và cần quan sát kết quả.
-- Nếu chỉ có LIVE_READY mà không có dòng kết quả, chưa thể kết luận mô hình đã yêu cầu ứng dụng thao tác.
+## Kiểm thử
 
-## Kiểm thử trước khi phát hành
-
-- Chạy `bash gradlew testDebugUnitTest assembleDebug lintDebug`. Thử riêng cả ba model, TalkBack bật và tắt trên máy tầm trung và máy cao cấp.
-- Dùng màn hình thử vẽ hai nút Open và Cancel trên Canvas không gắn node. Ghi số lần và vị trí kích hoạt. “Nhấn Open” chỉ được nhấn một lần. Hỏi “Nút Open là gì?” phải không chạm. Kiểm tra cả chữ tiếng Việt có dấu.
-- Thử hai nút trùng tên, di chuyển nút, mở hộp thoại, xoay máy, khóa máy, ngắt micro, dừng phiên, ngắt mạng và kết nối lại khi lệnh đang chờ. Không được chạm nhầm hoặc lặp lại. Thử khi quyền trợ năng bị tắt và khi điều khiển tắt.
-- Đối chiếu với main trên cùng thiết bị, mạng và video chuyển động trong ba lượt mười phút. Ghi số khung gửi, thời gian OCR và thời gian từ lệnh đến thao tác, P95, RAM, nhiệt độ và âm thanh. Mục tiêu giảm dưới 5% tốc độ gửi ảnh và không làm gián đoạn tiếng. Đây là chỉ tiêu, chưa phải kết quả đo.
+- Chạy testDebugUnitTest, assembleDebug và lintDebug. Trên máy thật, thử với cả ba mô hình, TalkBack bật và tắt. Dùng Canvas thử có hình không chữ và hai mục cùng tên. Xác minh vị trí, số lần chạm, kéo, giữ, quay lại và về màn hình chính.
+- Thử đặt câu hỏi, phát lệnh từ nội dung màn hình, thay đổi cửa sổ, xoay máy, dừng phiên, kết nối lại và từ chối xác nhận. Theo dõi xem có cử chỉ ngoài ý muốn hay không. TalkBack và chế độ phóng đại có thể ảnh hưởng thao tác.
+- Nhật ký LIVE_READY cần có screenAction=true và promptSource=gesture_tools. VOICE_ACTION result=sent_unverified cho biết đã gửi cử chỉ, chưa chứng minh ứng dụng đích đã phản hồi. Nếu gặp scene_changed, đợi giao diện ổn định rồi yêu cầu làm mới. repeat_direct_command cho biết chưa có bản chép lời mới để cho phép cử chỉ.
+- So sánh tốc độ gửi ảnh và âm thanh với cùng nội dung trên main. Đo cả độ trễ và tỷ lệ nhấn nhầm trên thiết bị trước khi phát hành.

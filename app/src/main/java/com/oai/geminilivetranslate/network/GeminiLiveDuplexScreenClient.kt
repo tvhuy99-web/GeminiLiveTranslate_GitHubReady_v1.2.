@@ -321,7 +321,7 @@ internal class GeminiLiveDuplexScreenClient(
                 val transcriptionType = json.optString("transcription_type")
                 val text = json.optString("text")
                 val source = transcriptSources[transcriptId] ?: json.optString("source").ifBlank { "model" }
-                if (source == "user" && transcriptionType == "final") actions?.hear(text)
+                if (source == "user" && transcriptionType != "interim") actions?.hear(text)
                 if (transcriptionType != "interim" && text.isNotBlank() && source == "model") {
                     listener.onTranscript(text)
                 }
@@ -467,6 +467,7 @@ internal class GeminiLiveDuplexScreenClient(
         val frame = latestPendingFrame.getAndSet(null) ?: return SendResult.SENT
         val payload = createVideoMessage(frame)
         return if (ws.send(payload)) {
+            actions?.offer(frame)
             lastFrameSentAtMs.set(now)
             val sent = sentFrames.incrementAndGet()
             if (sent == 1L || sent % 30L == 0L) {
@@ -541,6 +542,7 @@ internal class GeminiLiveDuplexScreenClient(
                 .put("store", false)
                 .apply {
                     if (controls) {
+                        put("system_instruction", VoiceTool.GUIDE)
                         put("tools", VoiceTool.tools(true))
                     } else {
                         put("system_instruction", customPrompt?.trim()?.takeIf(String::isNotBlank)

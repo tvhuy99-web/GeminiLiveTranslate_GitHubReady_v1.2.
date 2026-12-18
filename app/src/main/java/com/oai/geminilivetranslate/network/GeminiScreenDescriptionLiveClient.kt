@@ -274,6 +274,7 @@ internal class GeminiScreenDescriptionLiveClient(
             return frameResult
         }
 
+        actions?.offer(frame)
         val sentFrames = serverFrames.incrementAndGet()
         if (sentFrames == 1L || sentFrames % 30L == 0L) {
             logger.log(
@@ -574,6 +575,8 @@ internal class GeminiScreenDescriptionLiveClient(
                     JSONObject().put("slidingWindow", JSONObject()),
                 )
             if (controls) {
+                setup.put("systemInstruction", JSONObject()
+                    .put("parts", JSONArray().put(JSONObject().put("text", VoiceTool.GUIDE))))
                 setup.put("tools", VoiceTool.tools(false))
                 setup.put("inputAudioTranscription", JSONObject())
             } else {

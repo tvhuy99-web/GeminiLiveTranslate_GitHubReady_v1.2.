@@ -52,25 +52,25 @@ class ScreenGestureService : AccessibilityService() {
         getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false &&
         magnificationController.scale <= 1f
 
-    internal fun perform(command: String, x: Float, y: Float, result: (String) -> Unit) {
+    internal fun perform(command: ScreenCommand, width: Int, height: Int, result: (String) -> Unit) {
         if (!ready()) return result("blocked")
-        if (command == "back") {
-            result(if (performGlobalAction(GLOBAL_ACTION_BACK)) "sent_unverified" else "failed")
+        if (command.navigation) {
+            val action = if (command.name == "home") GLOBAL_ACTION_HOME else GLOBAL_ACTION_BACK
+            result(if (performGlobalAction(action)) "sent_unverified" else "failed")
             return
         }
-        val path = Path()
-        val scroll = command == "scroll_down" || command == "scroll_up"
-        if (scroll) {
-            val start = if (command == "scroll_down") 1.35f else 0.65f
-            path.moveTo(x, y * start)
-            path.lineTo(x, y * (2f - start))
-        } else {
-            path.moveTo(x, y)
+        val path = Path().apply {
+            moveTo(ScreenCommand.pixel(command.x, width), ScreenCommand.pixel(command.y, height))
+            if (command.name == "swipe") {
+                lineTo(ScreenCommand.pixel(command.x2, width), ScreenCommand.pixel(command.y2, height))
+            }
         }
-        val gesture = GestureDescription.Builder().addStroke(
-            GestureDescription.StrokeDescription(path, 0L, if (scroll) 320L else 70L),
-        ).build()
-        val sent = dispatchGesture(gesture, object : GestureResultCallback() {
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, command.duration))
+        if (command.name == "double_tap") {
+            gesture.addStroke(GestureDescription.StrokeDescription(path, 155L, 65L))
+        }
+        val sent = dispatchGesture(gesture.build(), object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription) = result("sent_unverified")
             override fun onCancelled(gestureDescription: GestureDescription) = result("cancelled")
         }, null)

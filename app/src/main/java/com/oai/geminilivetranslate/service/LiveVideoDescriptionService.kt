@@ -160,7 +160,7 @@ class LiveVideoDescriptionService : Service() {
         val customPrompt = if (wantsControl) null else
             preferences.loadLiveDescriptionPrompt().trim().takeIf(String::isNotBlank)
         val source = when {
-            wantsControl -> "none"
+            wantsControl -> "gesture_tools"
             customPrompt != null -> "custom"
             else -> "default"
         }
@@ -186,8 +186,11 @@ class LiveVideoDescriptionService : Service() {
         outputPlayer = player
 
         val controls = if (wantsControl) {
-            com.oai.geminilivetranslate.actions.VoiceActions(requireNotNull(gestureService)) { metric ->
-                logger.log(if (metric.startsWith("result=")) 2 else 3, TAG, "VOICE_ACTION $metric")
+            com.oai.geminilivetranslate.actions.VoiceActions(
+                requireNotNull(gestureService),
+                requestRefresh = { frameCapture?.requestRefresh() },
+            ) { metric ->
+                logger.log(if (metric.startsWith("ocrMs=")) 3 else 2, TAG, "VOICE_ACTION $metric")
             }
         } else null
         actions = controls
@@ -204,7 +207,6 @@ class LiveVideoDescriptionService : Service() {
                 )
             }
             val result = clientSnapshot?.sendVideoFrame(jpeg, diagnosticFrameId = seq)
-            controls?.offer(jpeg)
             if (trace || result == ScreenDescriptionLiveClient.SendResult.NOT_READY || result == null) {
                 logger.log(
                     if (result == ScreenDescriptionLiveClient.SendResult.NOT_READY || result == null) 1 else 3,
@@ -300,7 +302,7 @@ class LiveVideoDescriptionService : Service() {
                                 "LIVE_READY model=$activeModel screen=true micInput=$activeMicEnabled " +
                                     "audioOutput=true language=$outputLanguage connectionMode=$connectionMode backend=$selectedBackend " +
                                         "screenAction=$wantsControl promptSource=$source " +
-                                    "promptChars=${customPrompt?.length ?: 0}",
+                                    "customPromptChars=${customPrompt?.length ?: 0}",
                             )
                         }
                         .onFailure {
@@ -313,12 +315,10 @@ class LiveVideoDescriptionService : Service() {
                 }
 
                 override fun onTranscript(text: String) {
-                    controls?.describe(text)
                     appendTranscript(text)
                 }
 
                 override fun onTurnComplete() {
-                    controls?.endTurn()
                     logger.log(3, TAG, "Model turn complete; tiếp tục quan sát màn hình")
                 }
 
@@ -350,7 +350,7 @@ class LiveVideoDescriptionService : Service() {
             "START model=$activeModel input=screen-jpeg maxFps=1 micInput=$activeMicEnabled " +
                 "audioOutput=true connectionMode=$connectionMode backend=$selectedBackend " +
                     "screenAction=$wantsControl promptSource=$source " +
-                "promptChars=${customPrompt?.length ?: 0}",
+                "customPromptChars=${customPrompt?.length ?: 0}",
         )
         logger.log(
             2,

@@ -1,48 +1,90 @@
 package com.oai.geminilivetranslate.actions
 
-import java.text.Normalizer
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
 
-/** Only literal, low-risk navigation commands. Neither OCR nor tool arguments authorize a gesture. */
-internal object ScreenCommand {
-    private val labels = setOf(
-        "open", "mở", "close", "đóng", "cancel", "hủy", "huỷ", "back", "quay lại",
-        "play", "phát", "pause", "tạm dừng", "search", "tìm kiếm", "settings", "cài đặt",
-        "help", "trợ giúp", "home", "trang chủ", "menu", "xem thêm", "show more",
-        "chi tiết", "details", "previous", "trước", "next", "tiếp theo",
-    )
-    private val tap = Regex("(?:(?:hãy|giúp tôi) )?(?:nhấn|ấn|bấm|chạm|tap|click|press) (?:vào )?(?:nút |button )?(.+?)(?: cho tôi| giúp tôi| please)?")
-    private val spaces = Regex("\\s+")
-    fun clean(text: String) = Normalizer.normalize(text, Normalizer.Form.NFC)
-        .lowercase(Locale.ROOT).trim().trimEnd('.', '!', ',').trim().replace(spaces, " ")
+/** Coordinates are fractions of the full shared display, in thousandths. */
+internal data class ScreenCommand(
+    val name: String,
+    val x: Int = 0,
+    val y: Int = 0,
+    val x2: Int = x,
+    val y2: Int = y,
+    val duration: Long = 65,
+    val sensitive: Boolean = false,
+) {
+    val navigation get() = name == "back" || name == "home"
+    val readOnly get() = name == "get_screen_map" || name == "refresh_screen"
+    fun sameTarget(other: ScreenCommand) = name == other.name && duration == other.duration &&
+        abs(x - other.x) <= 5 && abs(y - other.y) <= 5 && abs(x2 - other.x2) <= 5 && abs(y2 - other.y2) <= 5
 
-    fun parse(voice: String): String? {
-        val line = clean(voice)
-        return when (line) {
-            "nhấn vào đó", "nhấn nút đó", "bấm nút đó", "nhấn vào đấy", "tap it" -> "refer"
-            "cuộn xuống", "scroll down" -> "scroll_down"
-            "cuộn lên", "scroll up" -> "scroll_up"
-            "quay lại", "go back" -> "back"
-            else -> {
-                val label = tap.matchEntire(line)?.groupValues?.get(1) ?: return null
-                if (label in labels) "tap:$label" else null
-            }
+    companion object {
+        fun pixel(value: Int, size: Int) = value / 1000f * (size - 1)
+        private val privateText = Regex("mật khẩu|mã xác thực|mã bảo mật|password|verification code|\\botp\\b|passcode")
+        private val risky = Regex("thanh toán|chuyển tiền|xác nhận giao dịch|xóa|xoá|gửi|mua ngay|đặt hàng|cho phép|payment|pay now|delete|bank transfer|send|purchase|allow|subscribe")
+        fun privateScreen(text: String) = privateText.containsMatchIn(text.lowercase(Locale.ROOT))
+        fun needsConfirmation(text: String) = risky.containsMatchIn(text.lowercase(Locale.ROOT))
+    }
+}
+
+/** Compare the display and the requested area even when there are no OCR results. */
+internal class ScreenSnapshot(val width: Int, val height: Int, private val rgb: IntArray) {
+    companion object { const val SIDE = 96 }
+    fun matches(other: ScreenSnapshot, command: ScreenCommand): Boolean {
+        if (abs(width.toDouble() * other.height / (height.toDouble() * other.width) - 1.0) > .008) return false
+        var changed = 0
+        var visible = false
+        val diff = BooleanArray(rgb.size)
+        for (i in rgb.indices) {
+            val a = rgb[i]
+            val b = other.rgb[i]
+            if (b and 0x00f0f0f0 != 0 && i / SIDE in 4 until SIDE - 4) visible = true
+            val delta = abs((a and 255) - (b and 255)) +
+                abs((a shr 8 and 255) - (b shr 8 and 255)) +
+                abs((a shr 16 and 255) - (b shr 16 and 255))
+            if (delta > 135) { changed++; diff[i] = true }
         }
+        if (!visible || changed > rgb.size / 5) return false
+        fun stable(x: Int, y: Int): Boolean {
+            val cx = x * (SIDE - 1) / 1000
+            val cy = y * (SIDE - 1) / 1000
+            var count = 0
+            var mismatch = 0
+            for (j in max(0, cy - 2)..minOf(SIDE - 1, cy + 2)) {
+                for (i in max(0, cx - 3)..minOf(SIDE - 1, cx + 3)) {
+                    count++
+                    if (diff[j * SIDE + i]) mismatch++
+                }
+            }
+            return mismatch * 5 <= count
+        }
+        return command.navigation || (stable(command.x, command.y) && stable(command.x2, command.y2))
     }
+}
 
-    data class Item(val label: String, val x: Float, val y: Float)
-    fun target(items: List<Item>, label: String) =
-        items.singleOrNull { it.label == label }?.takeIf { it.x in 0.01f..0.99f && it.y in 0.04f..0.96f }
-
-    // A pronoun is only unambiguous if the last description names one visible, unique control.
-    fun reference(items: List<Item>, description: String): Item? {
-        val words = " " + clean(description).replace(Regex("[^\\p{L}\\p{N}]+"), " ") + " "
-        return items.filter { it.label in labels && words.contains(" ${it.label} ") }.singleOrNull()
+/** Gemini interprets free-form speech. Only stop and sensitive confirmation have local semantics. */
+internal class VoiceTurn {
+    private var lastAt: Long? = null
+    private var words = ""
+    fun available(now: Long) = lastAt?.let { now - it in 0L..10000L } == true
+    fun clear() { words = ""; lastAt = null }
+    fun hear(chunk: String, now: Long): Boolean {
+        if (chunk.isBlank()) return false
+        if (now - (lastAt ?: 0) > 1600) words = ""
+        lastAt = now
+        words = (words + chunk).takeLast(100)
+        val cancel = setOf("dừng", "dừng lại", "hủy", "huỷ", "stop", "cancel")
+        if (normalized(chunk) in cancel || normalized(words) in cancel) {
+            clear()
+            return true
+        }
+        return false
     }
-
-    private val sensitive = Regex("thanh toán|chuyển tiền|mật khẩu|mã xác thực|xác nhận giao dịch|xóa vĩnh viễn|payment|password|verification code|delete permanently|bank transfer")
-    fun restricted(items: List<Item>) = items.any { sensitive.containsMatchIn(it.label) }
-
-    fun same(a: Item, b: Item) = a.label == b.label &&
-        kotlin.math.abs(a.x - b.x) < 0.015f && kotlin.math.abs(a.y - b.y) < 0.015f
+    fun consume(): Boolean {
+        val confirmed = normalized(words) in setOf("xác nhận", "tôi xác nhận", "confirm", "i confirm")
+        clear()
+        return confirmed
+    }
+    private fun normalized(text: String) = text.lowercase(Locale.ROOT).trim().trimEnd('.', '!', ',')
 }

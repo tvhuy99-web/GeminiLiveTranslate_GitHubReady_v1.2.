@@ -3,24 +3,26 @@ package com.oai.geminilivetranslate.actions
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Display
-import android.view.WindowManager
 import androidx.annotation.RequiresApi
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.oai.geminilivetranslate.network.VoiceTool
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-/** One per opt-in screen session. All command state lives on main. Pixels never enter a tool reply. */
+/** Only JPEGs already queued on the live socket contribute to the model's map. */
 internal class VoiceActions(
     private val service: ScreenGestureService,
+    private val requestRefresh: () -> Unit,
     private val metric: (String) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -31,21 +33,18 @@ internal class VoiceActions(
     private val reading = AtomicBoolean()
     private val seen = mutableSetOf<String>()
     private var map: Scene? = null
-    private var spoken = ""
-    private var lastMention: ScreenCommand.Item? = null
-    private var mentionAt = 0L
-    private var mentionEpoch = -1L
-    private var description = ""
-    private var newTurn = true
-    private var stopReply: (() -> Unit)? = null
-    private var heardAt = 0L
     private var active: String? = null
     private var pending: (() -> Unit)? = null
-    private var serial = 0L
+    private var stop: (() -> Unit)? = null
+    private val voice = VoiceTurn()
+    private var confirmation: Confirmation? = null
 
-    private data class Scene(val epoch: Long, val ratio: Float, val items: List<ScreenCommand.Item>)
+    private data class Scene(
+        val epoch: Long, val pixels: ScreenSnapshot, val lines: JSONArray,
+        val privateScreen: Boolean, val risky: Boolean,
+    )
+    private data class Confirmation(val command: ScreenCommand, val scene: Scene, val until: Long)
 
-    // The capture callback only replaces a reference. Never queue a backlog of stale JPEGs.
     fun offer(jpeg: ByteArray) {
         if (closed.get()) return
         latest.set(jpeg)
@@ -61,83 +60,74 @@ internal class VoiceActions(
             return
         }
         val epoch = service.windowEpoch
+        analyze(epoch, { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }) {
+            map = it
+            drain()
+        }
+    }
+
+    /** The OCR may return zero lines. The visual comparison remains independent of text. */
+    private fun analyze(epoch: Long, load: () -> Bitmap?, done: (Scene?) -> Unit) {
         worker.execute {
-            val bitmap = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
-            main.post {
-                recognize(bitmap, epoch) {
-                    map = it
-                    drain()
+            val started = SystemClock.elapsedRealtime()
+            val bitmap = runCatching { load() }.getOrNull()
+            if (bitmap == null || closed.get()) {
+                bitmap?.recycle()
+                main.post { done(null) }
+                return@execute
+            }
+            runCatching {
+                val w = bitmap.width
+                val h = bitmap.height
+                val side = ScreenSnapshot.SIDE
+                val thumb = Bitmap.createScaledBitmap(bitmap, side, side, true)
+                val pixels = IntArray(side * side)
+                thumb.getPixels(pixels, 0, side, 0, 0, side, side)
+                if (thumb !== bitmap) thumb.recycle()
+                val signature = ScreenSnapshot(w, h, pixels)
+                reader.process(InputImage.fromBitmap(bitmap, 0)).addOnCompleteListener { task ->
+                    bitmap.recycle()
+                    if (closed.get() || !task.isSuccessful) {
+                        done(null)
+                    } else {
+                        val text = task.result
+                        val lines = JSONArray()
+                        for (block in text.textBlocks) for (line in block.lines) {
+                            if (lines.length() >= 64) break
+                            val box = line.boundingBox ?: continue
+                            lines.put(JSONObject().put("text", line.text.take(120))
+                                .put("x", (box.exactCenterX() * 1000 / w).toInt())
+                                .put("y", (box.exactCenterY() * 1000 / h).toInt()))
+                        }
+                        metric("ocrMs=${SystemClock.elapsedRealtime() - started}")
+                        done(Scene(epoch, signature, lines, ScreenCommand.privateScreen(text.text),
+                            ScreenCommand.needsConfirmation(text.text)))
+                    }
                 }
-            }
-        }
-    }
-
-    private fun recognize(bitmap: Bitmap?, epoch: Long, done: (Scene?) -> Unit) {
-        if (bitmap == null || closed.get()) {
-            bitmap?.recycle()
-            done(null)
-            return
-        }
-        val started = SystemClock.elapsedRealtime()
-        val w = bitmap.width.toFloat()
-        val h = bitmap.height.toFloat()
-        runCatching {
-            reader.process(InputImage.fromBitmap(bitmap, 0)).addOnCompleteListener { task ->
+            }.onFailure {
                 bitmap.recycle()
-                val items = if (task.isSuccessful) task.result.textBlocks.flatMap { it.lines }.mapNotNull { line ->
-                    val box = line.boundingBox ?: return@mapNotNull null
-                    ScreenCommand.Item(ScreenCommand.clean(line.text), box.exactCenterX() / w, box.exactCenterY() / h)
-                } else null
-                metric("ocrMs=${SystemClock.elapsedRealtime() - started}")
-                done(if (closed.get() || items == null) null else Scene(epoch, w / h, items))
+                main.post { done(null) }
             }
-        }.onFailure {
-            bitmap.recycle()
-            done(null)
         }
     }
-
-    fun describe(chunk: String) {
-        main.post {
-            if (closed.get()) return@post
-            description = (if (newTurn) chunk else description + chunk).takeLast(400)
-            newTurn = false
-            lastMention = map?.let { ScreenCommand.reference(it.items, description) }
-            mentionAt = SystemClock.elapsedRealtime()
-            mentionEpoch = service.windowEpoch
-        }
-    }
-
-    fun endTurn() { main.post { newTurn = true } }
 
     fun hear(text: String) {
         main.post {
-            if (closed.get()) return@post
-            if (ScreenCommand.clean(text) in setOf("dừng", "hủy", "stop", "dừng lại")) {
-                stopReply?.invoke()
-                spoken = ""
-                return@post
-            }
-            val now = SystemClock.elapsedRealtime()
-            if (now - heardAt > 1800 || ScreenCommand.parse(spoken) != null) spoken = ""
-            spoken = (spoken + text).take(160)
-            heardAt = now
-            if (ScreenCommand.clean(spoken) in setOf("dừng", "hủy", "stop", "dừng lại")) {
-                stopReply?.invoke()
-                spoken = ""
+            if (closed.get() || text.isBlank()) return@post
+            if (voice.hear(text, SystemClock.elapsedRealtime())) {
+                confirmation = null
+                stop?.invoke()
             } else pending?.invoke()
         }
     }
 
     fun cancel() {
         main.post {
-            serial++
-            stopReply = null
-            lastMention = null
-            description = ""
+            voice.clear()
             pending = null
             active = null
-            spoken = ""
+            confirmation = null
+            stop = null
         }
     }
 
@@ -154,120 +144,115 @@ internal class VoiceActions(
 
     fun call(fn: JSONObject, duplex: Boolean, send: (String) -> Unit) {
         val id = fn.optString(if (duplex) "call_id" else "id")
-        if (id.isBlank() || fn.optString("name") != VoiceTool.NAME) return
+        val name = fn.optString("name")
+        if (id.isBlank() || name.isBlank()) return
         val command = VoiceTool.command(fn, duplex)
         main.post {
             if (closed.get() || !seen.add(id)) return@post
-            fun reply(status: String) = send(VoiceTool.respond(duplex, id, status))
-            fun reject(reason: String) {
-                metric("result=$reason")
-                reply(reason)
-            }
-            if (command == null) return@post reject("unsupported_command")
-            if (active != null) return@post reject("busy")
-            if (!service.ready()) return@post reject("screen_unavailable")
-            active = id
-            val token = ++serial
+            val started = SystemClock.elapsedRealtime()
             val epoch = service.windowEpoch
-            val touches = service.touchEpoch
-            val start = SystemClock.elapsedRealtime()
-            fun valid() = !closed.get() && serial == token && active == id
+            val touch = service.touchEpoch
+            fun reply(status: String, data: JSONObject = JSONObject()) {
+                metric("result=$status tool=${command?.name ?: "unknown"} durationMs=${SystemClock.elapsedRealtime() - started}")
+                send(VoiceTool.respond(duplex, id, name, data.put("status", status)))
+            }
+            if (command == null) return@post reply("invalid_arguments")
+            if (!service.ready()) return@post reply("screen_unavailable")
+            if (command.readOnly) {
+                if (name == "refresh_screen") {
+                    requestRefresh()
+                    return@post reply("refresh_requested")
+                }
+                val scene = map
+                if (scene == null || scene.epoch != epoch) return@post reply("map_not_ready")
+                if (scene.privateScreen) return@post reply("private_screen")
+                return@post reply("ok", JSONObject().put("scale", 1000).put("lines", scene.lines))
+            }
+            if (active != null) return@post reply("busy")
+            active = id
+            fun valid() = !closed.get() && active == id
             fun finish(status: String) {
                 if (!valid()) return
-                stopReply = null
                 active = null
                 pending = null
-                spoken = ""
-                metric("result=$status durationMs=${SystemClock.elapsedRealtime() - start}")
+                stop = null
                 reply(status)
             }
-            stopReply = { finish("cancelled") }
-            // Transcriptions and tool calls may arrive in either order.
+            stop = { finish("cancelled") }
+            // The speech transcript and the model's function call can arrive in either order.
             pending = pendingCommand@{
-                if (valid() && SystemClock.elapsedRealtime() - heardAt < 4500 &&
-                    ScreenCommand.parse(spoken) == command) {
-                    pending = null
-                    spoken = ""
-                    val original = map
-                    if (android.os.Build.VERSION.SDK_INT < 30 || original == null || original.epoch != epoch) {
+                val now = SystemClock.elapsedRealtime()
+                if (!valid() || !voice.available(now)) return@pendingCommand
+                pending = null
+                val confirmed = voice.consume()
+                val previous = confirmation
+                confirmation = null
+                val scene = map
+                if (Build.VERSION.SDK_INT < 30 || scene == null || scene.epoch != epoch) {
+                    requestRefresh()
+                    finish("scene_changed")
+                    return@pendingCommand
+                }
+                val accepted = confirmed && previous != null && previous.until >= now &&
+                    previous.command.sameTarget(command) && previous.scene.epoch == epoch &&
+                    previous.scene.pixels.matches(scene.pixels, command)
+                if (confirmed && !accepted) {
+                    finish("confirmation_expired")
+                    return@pendingCommand
+                }
+                fun stable() = valid() && service.ready() && service.windowEpoch == epoch &&
+                    service.touchEpoch == touch && SystemClock.elapsedRealtime() - started < 4500
+                if (!stable()) {
+                    finish("scene_changed")
+                    return@pendingCommand
+                }
+                capture(epoch) { fresh ->
+                    if (!valid()) return@capture
+                    if (fresh == null || !stable() || !scene.pixels.matches(fresh.pixels, command)) {
+                        requestRefresh()
                         finish("scene_changed")
+                    } else if (!command.navigation && (scene.privateScreen || fresh.privateScreen)) {
+                        finish("private_screen")
+                    } else if (!command.navigation && !accepted && (command.sensitive || scene.risky || fresh.risky)) {
+                        confirmation = Confirmation(command, fresh, SystemClock.elapsedRealtime() + 20000)
+                        finish("confirmation_required")
                     } else {
-                        val resolved = if (command == "refer") {
-                            val item = lastMention
-                            if (item == null || epoch != mentionEpoch || start - mentionAt !in 0L..10000L ||
-                                ScreenCommand.target(original.items, item.label)?.let { ScreenCommand.same(item, it) } != true) {
-                                finish("ask_for_label")
-                                return@pendingCommand
+                        runCatching {
+                            metric("dispatchMs=${SystemClock.elapsedRealtime() - started}")
+                            service.perform(command, fresh.pixels.width, fresh.pixels.height) {
+                                if (valid() && it == "sent_unverified") requestRefresh()
+                                finish(it)
                             }
-                            "tap:${item.label}"
-                        } else command
-                        lastMention = null
-                        verify(resolved, original, start, {
-                            valid() && service.touchEpoch == touches && service.windowEpoch == epoch && SystemClock.elapsedRealtime() - start < 3200
-                        }, ::finish)
+                        }.onFailure { finish("failed") }
                     }
                 }
             }
             pending?.invoke()
-            main.postDelayed({ if (pending != null) finish("repeat_direct_command") }, 1500)
-            main.postDelayed({ finish("timeout_unverified") }, 4000)
+            main.postDelayed({ if (pending != null) finish("repeat_direct_command") }, 2000)
+            main.postDelayed({ finish("timeout_unverified") }, 8500)
         }
     }
 
+    /** This snapshot is only used locally to verify the target and obtain physical dimensions. */
     @RequiresApi(30)
-    private fun verify(command: String, original: Scene, started: Long, valid: () -> Boolean, finish: (String) -> Unit) {
-        if (!valid() || !service.ready()) return finish("scene_changed")
-        if (ScreenCommand.restricted(original.items)) return finish("sensitive_screen")
-        val label = command.removePrefix("tap:")
-        val target = ScreenCommand.target(original.items, label)
-        if (command.startsWith("tap:") && target == null) return finish("missing_or_ambiguous")
-        val bounds = service.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
-        val w = bounds.width()
-        val h = bounds.height()
-        if (kotlin.math.abs(original.ratio - w.toFloat() / h) > 0.008f) return finish("display_changed")
+    private fun capture(epoch: Long, done: (Scene?) -> Unit) {
         val callback = object : AccessibilityService.TakeScreenshotCallback {
-            override fun onFailure(errorCode: Int) = finish("screen_unavailable")
+            override fun onFailure(errorCode: Int) = done(null)
             override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
                 val buffer = screenshot.hardwareBuffer
-                if (!valid() || buffer.width != w || buffer.height != h) {
+                if (closed.get()) {
                     buffer.close()
-                    finish("display_changed")
                     return
                 }
-                worker.execute {
-                    val bitmap = runCatching {
-                        buffer.use {
-                            val hw = Bitmap.wrapHardwareBuffer(it, screenshot.colorSpace) ?: return@use null
-                            try { hw.copy(Bitmap.Config.ARGB_8888, false) } finally { hw.recycle() }
-                        }
-                    }.getOrNull()
-                    main.post {
-                        recognize(bitmap, original.epoch) { fresh ->
-                            if (!valid() || fresh == null || fresh.items.isEmpty() || !service.ready()) {
-                                finish("scene_changed")
-                            } else if (ScreenCommand.restricted(fresh.items)) {
-                                finish("sensitive_screen")
-                            } else {
-                                val current = ScreenCommand.target(fresh.items, label)
-                                val matches = if (target != null) {
-                                    current != null && ScreenCommand.same(target, current)
-                                } else original.items.isNotEmpty() && original.items.size == fresh.items.size &&
-                                    original.items.zip(fresh.items).all { (a, b) -> ScreenCommand.same(a, b) }
-                                if (!matches) finish("scene_changed")
-                                else {
-                                    val point = if (target == null) null else current
-                                    runCatching {
-                                        metric("dispatchMs=${SystemClock.elapsedRealtime() - started}")
-                                        service.perform(command, (point?.x ?: .5f) * w, (point?.y ?: .5f) * h, finish)
-                                    }.onFailure { finish("failed") }
-                                }
-                            }
-                        }
+                analyze(epoch, {
+                    buffer.use {
+                        val hw = Bitmap.wrapHardwareBuffer(it, screenshot.colorSpace) ?: return@use null
+                        try { hw.copy(Bitmap.Config.ARGB_8888, false) } finally { hw.recycle() }
                     }
-                }
+                }, done)
             }
         }
         runCatching { service.takeScreenshot(Display.DEFAULT_DISPLAY, service.mainExecutor, callback) }
-            .onFailure { finish("screen_unavailable") }
+            .onFailure { done(null) }
     }
 }

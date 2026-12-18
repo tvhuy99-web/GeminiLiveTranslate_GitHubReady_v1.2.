@@ -191,7 +191,7 @@ object VoiceAndContextDialog {
                 }
                 root.addView(actionsBox)
                 root.addView(TextView(activity).apply {
-                    text = "Khi bật, Gemini chờ yêu cầu của bạn, không dùng lời nhắc mô tả đã lưu. Chia sẻ toàn màn hình và micro với Gemini. Ảnh kiểm tra được xử lý trên máy. Thử “Nhấn Open”, “Cuộn xuống”, “Quay lại”. Dừng bằng thông báo."
+                    text = "Khi bật, Gemini chờ yêu cầu của bạn, không dùng lời nhắc mô tả đã lưu. Chia sẻ toàn màn hình và micro với Gemini. Ảnh kiểm tra được xử lý trên máy. Hãy nói tự nhiên, ví dụ “Chạm vào hình tròn màu xanh” hoặc “Kéo sang trái”. Dừng bằng thông báo."
                 })
                 root.addView(Button(activity).apply {
                     text = "Mở cài đặt trợ năng cho Gemini Live"

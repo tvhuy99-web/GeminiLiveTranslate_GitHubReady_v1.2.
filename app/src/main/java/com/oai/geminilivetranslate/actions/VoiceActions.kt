@@ -37,13 +37,12 @@ internal class VoiceActions(
     private var pending: (() -> Unit)? = null
     private var stop: (() -> Unit)? = null
     private val voice = VoiceTurn()
-    private var confirmation: Confirmation? = null
+    private var confirmation: PendingGesture? = null
 
     private data class Scene(
         val epoch: Long, val pixels: ScreenSnapshot, val lines: JSONArray,
         val privateScreen: Boolean, val risky: Boolean,
     )
-    private data class Confirmation(val command: ScreenCommand, val scene: Scene, val until: Long)
 
     fun offer(jpeg: ByteArray) {
         if (closed.get()) return
@@ -114,7 +113,7 @@ internal class VoiceActions(
     fun hear(text: String) {
         main.post {
             if (closed.get() || text.isBlank()) return@post
-            if (voice.hear(text, SystemClock.elapsedRealtime())) {
+            if (voice.hear(text, SystemClock.elapsedRealtime(), service.windowEpoch)) {
                 confirmation = null
                 stop?.invoke()
             } else pending?.invoke()
@@ -184,19 +183,18 @@ internal class VoiceActions(
                 val now = SystemClock.elapsedRealtime()
                 if (!valid() || !voice.available(now)) return@pendingCommand
                 pending = null
+                val sameWindow = voice.fromWindow(epoch)
                 val confirmed = voice.consume()
                 val previous = confirmation
                 confirmation = null
                 val scene = map
-                if (Build.VERSION.SDK_INT < 30 || scene == null || scene.epoch != epoch) {
+                if (!sameWindow || Build.VERSION.SDK_INT < 30 || scene == null || scene.epoch != epoch) {
                     requestRefresh()
                     finish("scene_changed")
                     return@pendingCommand
                 }
-                val accepted = confirmed && previous != null && previous.until >= now &&
-                    previous.command.sameTarget(command) && previous.scene.epoch == epoch &&
-                    previous.scene.pixels.matches(scene.pixels, command)
-                if (confirmed && !accepted) {
+                val accepted = previous?.accepts(command, epoch, scene.pixels, now, confirmed) == true
+                if ((previous != null || confirmed) && !accepted) {
                     finish("confirmation_expired")
                     return@pendingCommand
                 }
@@ -214,12 +212,13 @@ internal class VoiceActions(
                     } else if (!command.navigation && (scene.privateScreen || fresh.privateScreen)) {
                         finish("private_screen")
                     } else if (!command.navigation && !accepted && (command.sensitive || scene.risky || fresh.risky)) {
-                        confirmation = Confirmation(command, fresh, SystemClock.elapsedRealtime() + 20000)
+                        confirmation = PendingGesture(command, epoch, fresh.pixels, SystemClock.elapsedRealtime() + 20000)
                         finish("confirmation_required")
                     } else {
                         runCatching {
                             metric("dispatchMs=${SystemClock.elapsedRealtime() - started}")
-                            service.perform(command, fresh.pixels.width, fresh.pixels.height) {
+                            // A confirmed gesture uses the original exact coordinates.
+                            service.perform(previous?.command ?: command, fresh.pixels.width, fresh.pixels.height) {
                                 if (valid() && it == "sent_unverified") requestRefresh()
                                 finish(it)
                             }

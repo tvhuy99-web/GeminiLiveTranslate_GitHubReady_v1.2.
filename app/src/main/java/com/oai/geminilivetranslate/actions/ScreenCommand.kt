@@ -67,11 +67,16 @@ internal class ScreenSnapshot(val width: Int, val height: Int, private val rgb: 
 internal class VoiceTurn {
     private var lastAt: Long? = null
     private var words = ""
+    private var window = 0L
     fun available(now: Long) = lastAt?.let { now - it in 0L..10000L } == true
     fun clear() { words = ""; lastAt = null }
-    fun hear(chunk: String, now: Long): Boolean {
+    fun fromWindow(epoch: Long) = window == epoch
+    fun hear(chunk: String, now: Long, epoch: Long = 0L): Boolean {
         if (chunk.isBlank()) return false
-        if (now - (lastAt ?: 0) > 1600) words = ""
+        if (lastAt == null || now - (lastAt ?: 0) > 1600) {
+            words = ""
+            window = epoch
+        }
         lastAt = now
         words = (words + chunk).takeLast(100)
         val cancel = setOf("dừng", "dừng lại", "hủy", "huỷ", "stop", "cancel")
@@ -87,4 +92,13 @@ internal class VoiceTurn {
         return confirmed
     }
     private fun normalized(text: String) = text.lowercase(Locale.ROOT).trim().trimEnd('.', '!', ',')
+}
+
+/** A model cannot bypass a pending confirmation by changing its sensitive flag or target. */
+internal data class PendingGesture(
+    val command: ScreenCommand, val epoch: Long, val pixels: ScreenSnapshot, val until: Long,
+) {
+    fun accepts(next: ScreenCommand, currentEpoch: Long, current: ScreenSnapshot, now: Long, confirmed: Boolean) =
+        confirmed && now <= until && epoch == currentEpoch &&
+            command.sameTarget(next) && pixels.matches(current, command)
 }

@@ -1,5 +1,6 @@
 package com.oai.geminilivetranslate.network
 
+import com.oai.geminilivetranslate.actions.PendingGesture
 import com.oai.geminilivetranslate.actions.ScreenCommand
 import com.oai.geminilivetranslate.actions.ScreenSnapshot
 import com.oai.geminilivetranslate.actions.VoiceTurn
@@ -125,6 +126,29 @@ class VoiceActionsTest {
         assertFalse(a.sameTarget(ScreenCommand("double_tap", 120, 400)))
         assertTrue(ScreenCommand.privateScreen("Nhập MẬT KHẨU"))
         assertTrue(ScreenCommand.needsConfirmation("Thanh toán"))
+    }
+
+    @Test fun pendingActionRequiresSameDisplayAndExplicitConfirmation() {
+        val scene = ScreenSnapshot(1080, 2414, IntArray(ScreenSnapshot.SIDE * ScreenSnapshot.SIDE) { 0x445566 })
+        val cmd = ScreenCommand("tap", 125, 700, sensitive = true)
+        val pending = PendingGesture(cmd, 12L, scene, 30000L)
+        val unflagged = cmd.copy(sensitive = false)
+        assertFalse(pending.accepts(unflagged, 12, scene, 29000, false))
+        assertFalse(pending.accepts(cmd.copy(name = "home"), 12, scene, 29000, true))
+        assertFalse(pending.accepts(cmd.copy(x = 300), 12, scene, 29000, true))
+        assertFalse(pending.accepts(cmd, 13, scene, 29000, true))
+        assertFalse(pending.accepts(cmd, 12, scene, 30001, true))
+        assertTrue(pending.accepts(cmd, 12, scene, 29000, true))
+    }
+
+    @Test fun userSpeechCannotCarryAcrossWindows() {
+        val voice = VoiceTurn()
+        voice.hear("Chạm biểu tượng", 200, 4)
+        voice.hear(" màu xanh", 400, 5)
+        assertFalse(voice.fromWindow(5))
+        voice.consume()
+        voice.hear("Hãy quay lại", 600, 5)
+        assertTrue(voice.fromWindow(5))
     }
 
     @Test fun imageOnlyWithNoOcrCanPassButMovedTargetAndRotationFail() {

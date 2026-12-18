@@ -10,6 +10,7 @@ import com.oai.geminilivetranslate.core.SessionLogger
 import com.oai.geminilivetranslate.core.SubtitleStore
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicReference
 
 internal class AiStudioSubtitleTranslationClient(
@@ -108,7 +109,9 @@ internal class AiStudioSubtitleTranslationClient(
 
                     override fun onLog(name: String, detail: String) {
                         val level = when {
-                            name.startsWith("R23_") || name.startsWith("R22_") || name.startsWith("R19_") -> 2
+                            name.startsWith("R23_") || name.startsWith("R22_") || name.startsWith("R19_") ||
+                                name.startsWith("R40_") || name.startsWith("R36_") || name == "R12_TERMINAL_RESULT" ||
+                                name == "R12_NATIVE_SUBMIT_ACK" || name == "R12_NATIVE_SUBMIT_RETRY" -> 2
                             name.contains("ERROR") || name.contains("TIMEOUT") -> 1
                             else -> 3
                         }
@@ -118,7 +121,7 @@ internal class AiStudioSubtitleTranslationClient(
             )
             holder.set(created)
             executor = created
-            created.start()
+            created.startNewChat(model)
         }
         if (!ready.await(45, TimeUnit.SECONDS)) error("AI Studio chưa sẵn sàng sau 45 giây")
         throwIfCancelled()
@@ -161,8 +164,8 @@ internal class AiStudioSubtitleTranslationClient(
         main.post {
             val accepted = exec.generateAttachmentNativeOnly(
                 prompt = prompt,
-                onPartial = null,
-                completionValidator = { raw -> AiStudioVideoDescriptionClient.isCompleteJsonObject(raw) },
+                onPartial = { },
+                completionValidator = { raw -> isCompleteSubtitleJson(raw) },
                 allowTextOnly = true,
             ) { result ->
                 resultRef.set(result)
@@ -207,5 +210,20 @@ $payloadJson
 
     companion object {
         private const val TAG = "SubtitleTranslate"
+
+        internal fun isCompleteSubtitleJson(raw: String): Boolean {
+            val text = raw.trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            val start = text.indexOf('{')
+            val end = text.lastIndexOf('}')
+            if (start < 0 || end <= start) return false
+            return runCatching {
+                val obj = JSONObject(text.substring(start, end + 1))
+                obj.optJSONArray("translations") != null || obj.optJSONArray("items") != null
+            }.getOrDefault(false)
+        }
     }
 }

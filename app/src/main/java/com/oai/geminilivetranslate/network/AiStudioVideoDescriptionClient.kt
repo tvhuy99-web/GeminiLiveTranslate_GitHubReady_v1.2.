@@ -180,7 +180,7 @@ Cấu trúc chính xác: {"text":"Bản tường thuật tổng hợp bằng ti�
                     }
                     override fun onLog(name: String, detail: String) {
                         val level = when {
-                            name.startsWith("R35_") || name.startsWith("JS_R35_") || name.startsWith("R24_") || name.startsWith("JS_R24_") || name.startsWith("R23_") || name.startsWith("JS_R23_") || name.startsWith("R22_") || name.startsWith("JS_R22_") || name.startsWith("R21_") || name.startsWith("R20_") || name.startsWith("R19_") || name.startsWith("R18_ATTACHMENT") -> 2
+                            name.startsWith("R40_") || name.startsWith("R35_") || name.startsWith("JS_R35_") || name.startsWith("R24_") || name.startsWith("JS_R24_") || name.startsWith("R23_") || name.startsWith("JS_R23_") || name.startsWith("R22_") || name.startsWith("JS_R22_") || name.startsWith("R21_") || name.startsWith("R20_") || name.startsWith("R19_") || name.startsWith("R18_ATTACHMENT") -> 2
                             name.contains("ERROR") || name.contains("TIMEOUT") -> 1
                             else -> 3
                         }
@@ -190,7 +190,7 @@ Cấu trúc chính xác: {"text":"Bản tường thuật tổng hợp bằng ti�
             )
             holder.set(created)
             executor = created
-            created.start()
+            created.startNewChat(model)
         }
         if (!ready.await(45, TimeUnit.SECONDS)) error("AI Studio chưa sẵn sàng sau 45 giây")
         throwIfCancelled()

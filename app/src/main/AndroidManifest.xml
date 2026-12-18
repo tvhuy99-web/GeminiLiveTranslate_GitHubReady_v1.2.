@@ -35,7 +35,11 @@
         android:usesCleartextTraffic="false">
 
         <activity android:name=".ui.HistoryActivity" android:exported="false" />
-        <activity android:name=".ui.SubtitlePlaybackActivity" android:exported="false" />
+        <activity
+            android:name=".ui.SubtitlePlaybackActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false"
+            android:launchMode="singleTop" />
         <activity android:name=".ui.LogViewerActivity" android:exported="false" />
         <activity android:name=".ui.TtsSettingsActivity" android:exported="false" />
         <activity android:name=".ui.ApiSettingsActivity" android:exported="false" />
@@ -66,6 +70,10 @@
             android:name=".service.DubExportService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".service.SubtitlePlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -50,6 +50,7 @@ class RobustTtsEngine(
     fun currentEngine(): String? = activeEngine
 
     private val pendingFiles = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<Boolean>>()
+    private val utteranceCallbacks = java.util.concurrent.ConcurrentHashMap<String, () -> Unit>()
 
     private fun configureVoice(engine: TextToSpeech, languageTag: String, rate: Float, pitch: Float) {
         val selection = ttsPreferences.load()
@@ -95,6 +96,7 @@ class RobustTtsEngine(
         pitch: Float = 1f,
         volume: Float = 1f,
         queue: Boolean = true,
+        onFinished: (() -> Unit)? = null,
     ): Boolean {
         val engine = tts ?: return false
         if (!ready || text.isBlank()) return false
@@ -118,6 +120,9 @@ class RobustTtsEngine(
                 putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, android.media.AudioManager.STREAM_MUSIC)
             }
 
+            if (onFinished != null) {
+                utteranceCallbacks[utteranceId] = onFinished
+            }
             var result = engine.speak(text, queueMode, params, utteranceId)
             if (result != TextToSpeech.SUCCESS) {
                 logger.log(1, "TTS", "speak() trả lỗi=$result với Bundle; thử lại không params engine=${activeEngine ?: "default"}")
@@ -131,6 +136,7 @@ class RobustTtsEngine(
                 )
                 true
             } else {
+                utteranceCallbacks.remove(utteranceId)
                 logger.log(1, "TTS", "Không xếp được câu đọc result=$result engine=${activeEngine ?: "default"}")
                 false
             }
@@ -140,6 +146,7 @@ class RobustTtsEngine(
     }
 
     fun stop() {
+        utteranceCallbacks.clear()
         runCatching { tts?.stop() }
             .onFailure { logger.log(1, "TTS", "Không stop được TTS", it) }
     }
@@ -148,6 +155,7 @@ class RobustTtsEngine(
         mainHandler.post {
             ++initGeneration
             cancelInitTimeout()
+            utteranceCallbacks.clear()
             ready = false
             activeEngine = null
             configuredEnginePreference = ""
@@ -334,17 +342,26 @@ class RobustTtsEngine(
                 }
 
                 override fun onDone(utteranceId: String?) {
-                    utteranceId?.let { pendingFiles[it]?.complete(true) }
+                    utteranceId?.let { id ->
+                        pendingFiles[id]?.complete(true)
+                        utteranceCallbacks.remove(id)?.let { cb -> mainHandler.post(cb) }
+                    }
                     logger.log(3, "TTS", "Hoàn tất utterance id=${utteranceId.orEmpty().take(20)}")
                 }
 
                 override fun onError(utteranceId: String?) {
-                    utteranceId?.let { pendingFiles[it]?.complete(false) }
+                    utteranceId?.let { id ->
+                        pendingFiles[id]?.complete(false)
+                        utteranceCallbacks.remove(id)?.let { cb -> mainHandler.post(cb) }
+                    }
                     logger.log(1, "TTS", "Utterance lỗi id=${utteranceId.orEmpty().take(20)}")
                 }
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
-                    utteranceId?.let { pendingFiles[it]?.complete(false) }
+                    utteranceId?.let { id ->
+                        pendingFiles[id]?.complete(false)
+                        utteranceCallbacks.remove(id)?.let { cb -> mainHandler.post(cb) }
+                    }
                     logger.log(1, "TTS", "Utterance lỗi code=$errorCode id=${utteranceId.orEmpty().take(20)}")
                 }
             })

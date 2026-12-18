@@ -69,6 +69,11 @@ class AiStudioWebSessionExecutor(
     private var attachmentSeq = 0
     private var activeAttachment: PendingAttachment? = null
     private var sttModeModel: String? = null
+    private var requestedModelId: String = ""
+    private var requestedStartUrl: String = NEW_CHAT_URL
+    private var freshChatVerified = false
+    private var freshChatAttempts = 0
+    private var freshChatInFlight = false
     private var attachmentPartialCallback: ((String) -> Unit)? = null
     private var attachmentPartialLastText: String = ""
     private val nativeTapController = AiStudioNativeTapController(webView, null)
@@ -114,14 +119,32 @@ class AiStudioWebSessionExecutor(
 
     fun startFileTranscribe(modelId: String) {
         sttModeModel = modelId
-        val url = "https://aistudio.google.com/u/0/prompts/new_chat?model=${Uri.encode(modelId)}"
-        events?.onLog("R28_STT_DIRECT_START", "model=$modelId path=/u/0/prompts/new_chat")
+        requestedModelId = modelId.trim().removePrefix("models/")
+        val url = "https://aistudio.google.com/u/0/prompts/new_chat?model=${Uri.encode(requestedModelId)}"
+        events?.onLog("R28_STT_DIRECT_START", "model=$requestedModelId path=/u/0/prompts/new_chat")
+        start(url)
+    }
+
+    fun startNewChat(modelId: String? = null) {
+        sttModeModel = null
+        val cleanModel = modelId?.trim()?.removePrefix("models/").orEmpty()
+        requestedModelId = cleanModel
+        val url = if (cleanModel.isNotBlank()) {
+            "$NEW_CHAT_URL?model=${Uri.encode(cleanModel)}"
+        } else {
+            NEW_CHAT_URL
+        }
+        events?.onLog("R40_NEW_CHAT_START", "model=${cleanModel.ifBlank { "default" }} path=/u/0/prompts/new_chat")
         start(url)
     }
 
     fun start(url: String? = null) {
         if (destroyed) return
         val resolvedUrl = url ?: NEW_CHAT_URL
+        requestedStartUrl = resolvedUrl
+        freshChatVerified = false
+        freshChatAttempts = 0
+        freshChatInFlight = false
         val source = if (url != null) "explicit" else "new-chat"
         events?.onLog("R12_START_URL", "source=$source host=${runCatching { android.net.Uri.parse(resolvedUrl).host }.getOrNull().orEmpty()}")
         setState(State.LOADING, "loading AI Studio source=$source")
@@ -130,33 +153,75 @@ class AiStudioWebSessionExecutor(
         webView.loadUrl(resolvedUrl)
     }
 
+    private fun ensureFreshChatThen(onFresh: () -> Unit) {
+        if (freshChatVerified || freshChatAttempts >= MAX_FRESH_CHAT_ATTEMPTS) {
+            onFresh()
+            return
+        }
+        if (freshChatInFlight) return
+        freshChatInFlight = true
+        val script = "JSON.stringify(window.__AIS_R11_SUPPORT__&&window.__AIS_R11_SUPPORT__.ensureFreshChat?window.__AIS_R11_SUPPORT__.ensureFreshChat(${JSONObject.quote(requestedModelId)}):({ok:false,fresh:true}))"
+        webView.evaluateJavascript(script) { raw ->
+            freshChatInFlight = false
+            if (destroyed) return@evaluateJavascript
+            val decoded = decodeEvalValue(raw)
+            val obj = runCatching { JSONObject(decoded) }.getOrNull()
+            val fresh = obj?.optBoolean("fresh", true) != false
+            if (fresh) {
+                freshChatVerified = true
+                events?.onLog("R40_FRESH_CHAT_VERIFIED", "path=${obj?.optString("path").orEmpty()} attempts=$freshChatAttempts")
+                onFresh()
+            } else {
+                freshChatAttempts += 1
+                val clicked = obj?.optBoolean("clickedNewChat", false) == true
+                val reason = obj?.optString("reason").orEmpty()
+                val turns = obj?.optInt("turnCount", 0) ?: 0
+                events?.onLog(
+                    "R40_FRESH_CHAT_RETRY",
+                    "attempt=$freshChatAttempts/$MAX_FRESH_CHAT_ATTEMPTS reason=$reason turns=$turns clickedNewChat=$clicked",
+                )
+                setState(State.WAITING_FOR_CONTROLLER, "starting fresh AI Studio chat attempt=$freshChatAttempts")
+                if (!clicked) {
+                    webView.settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                    pageFinished = false
+                    webView.loadUrl(requestedStartUrl)
+                } else {
+                    main.postDelayed({ refreshDiscovery() }, 900L)
+                }
+            }
+        }
+    }
+
     fun refreshDiscovery() {
         if (destroyed || !pageFinished) return
-        val sttModel = sttModeModel
-        if (sttModel != null) {
-            val script = "JSON.stringify(window.__AIS_STT_PAGE__&&window.__AIS_STT_PAGE__.pageState?window.__AIS_STT_PAGE__.pageState(${JSONObject.quote(sttModel)}):({ok:false,error:'stt-page-bridge-not-installed'}))"
+        ensureFreshChatThen {
+            if (destroyed || !pageFinished) return@ensureFreshChatThen
+            val sttModel = sttModeModel
+            if (sttModel != null) {
+                val script = "JSON.stringify(window.__AIS_STT_PAGE__&&window.__AIS_STT_PAGE__.pageState?window.__AIS_STT_PAGE__.pageState(${JSONObject.quote(sttModel)}):({ok:false,error:'stt-page-bridge-not-installed'}))"
+                webView.evaluateJavascript(script) { raw ->
+                    val decoded = decodeEvalValue(raw)
+                    val obj = runCatching { JSONObject(decoded) }.getOrNull()
+                    events?.onLog("R28_STT_PAGE_PROBE", decoded.take(6000))
+                    if (pending == null) {
+                        if (obj?.optBoolean("ready") == true) setState(State.READY, "dedicated STT page ready model=$sttModel")
+                        else setState(State.WAITING_FOR_CONTROLLER, "waiting for dedicated STT surface")
+                    }
+                }
+                return@ensureFreshChatThen
+            }
+            val script = "JSON.stringify(window.__AIS_ADAPTIVE_RUNTIME__ ? window.__AIS_ADAPTIVE_RUNTIME__.discover() : ({ok:false,error:'runtime-not-installed'}))"
             webView.evaluateJavascript(script) { raw ->
                 val decoded = decodeEvalValue(raw)
                 val obj = runCatching { JSONObject(decoded) }.getOrNull()
-                events?.onLog("R28_STT_PAGE_PROBE", decoded.take(6000))
+                val count = obj?.optInt("candidateCount", 0) ?: 0
+                val readyCount = obj?.optInt("readyCandidateCount", 0) ?: 0
+                val controllerReady = obj?.optBoolean("controllerReady", false) == true
+                events?.onLog("R10_DISCOVERY", decoded.take(8000))
                 if (pending == null) {
-                    if (obj?.optBoolean("ready") == true) setState(State.READY, "dedicated STT page ready model=$sttModel")
-                    else setState(State.WAITING_FOR_CONTROLLER, "waiting for dedicated STT surface")
+                    if (obj?.optBoolean("ok") == true && controllerReady && readyCount > 0) setState(State.READY, "ready controllers=$readyCount candidates=$count")
+                    else setState(State.WAITING_FOR_CONTROLLER, "waiting for high-confidence controller candidates=$count")
                 }
-            }
-            return
-        }
-        val script = "JSON.stringify(window.__AIS_ADAPTIVE_RUNTIME__ ? window.__AIS_ADAPTIVE_RUNTIME__.discover() : ({ok:false,error:'runtime-not-installed'}))"
-        webView.evaluateJavascript(script) { raw ->
-            val decoded = decodeEvalValue(raw)
-            val obj = runCatching { JSONObject(decoded) }.getOrNull()
-            val count = obj?.optInt("candidateCount", 0) ?: 0
-            val readyCount = obj?.optInt("readyCandidateCount", 0) ?: 0
-            val controllerReady = obj?.optBoolean("controllerReady", false) == true
-            events?.onLog("R10_DISCOVERY", decoded.take(8000))
-            if (pending == null) {
-                if (obj?.optBoolean("ok") == true && controllerReady && readyCount > 0) setState(State.READY, "ready controllers=$readyCount candidates=$count")
-                else setState(State.WAITING_FOR_CONTROLLER, "waiting for high-confidence controller candidates=$count")
             }
         }
     }
@@ -1061,7 +1126,8 @@ class AiStudioWebSessionExecutor(
         const val VERSION = "2026-09-06-web-session-r12.11-background-resync"
         private const val JS_BRIDGE_NAME = "AIStudioWebSessionLab"
         private const val AI_STUDIO_ORIGIN = "https://aistudio.google.com"
-        private const val NEW_CHAT_URL = "https://aistudio.google.com/prompts/new_chat"
+        private const val NEW_CHAT_URL = "https://aistudio.google.com/u/0/prompts/new_chat"
+        private const val MAX_FRESH_CHAT_ATTEMPTS = 3
         private const val ATTACHMENT_TIMEOUT_MS = 300_000L
         private const val ATTACHMENT_READY_SETTLE_MS = 1_200L
         private const val ATTACHMENT_READY_STABLE_SCANS = 3

@@ -8,6 +8,7 @@ object AiStudioWebSessionR11Support {
         (function() {
           'use strict';
           if (window.__AIS_R11_SUPPORT__ && window.__AIS_R11_SUPPORT__.version === '$VERSION') return;
+          try { if (window.sessionStorage) window.sessionStorage.clear(); } catch (_) {}
 
           const models = new Map();
           const state = {
@@ -360,6 +361,66 @@ object AiStudioWebSessionR11Support {
               } catch (_) {}
               const ready=state.fileChooserServed&&state.activeUploads===0&&(state.uploadCompleted>0||nameVisible)&&!busy;
               return {ok:true,ready:ready,fileChooserServed:state.fileChooserServed,nameVisible:nameVisible,busy:busy,activeUploads:state.activeUploads,uploadStarted:state.uploadStarted,uploadCompleted:state.uploadCompleted,uploadFailed:state.uploadFailed,fileName:state.fileName,fileMime:state.fileMime,fileSize:state.fileSize,lastUpload:state.lastUpload};
+            },
+            ensureFreshChat: function(targetModel) {
+              const hp = hostPath(location.href);
+              const path = String(hp.path || '');
+              const isOldPromptUrl = /\/prompts\/(?!new_chat(?:$|[/?#]))[^/?#]+/i.test(path);
+              let turnCount = 0;
+              try {
+                const turns = document.querySelectorAll('ms-chat-turn, .chat-turn-container, [data-turn-role="user"], [data-turn-role="model"]');
+                const seen = new Set();
+                for (let i = 0; i < turns.length; i++) {
+                  const el = turns[i];
+                  if (!el || !visible(el) || seen.has(el)) continue;
+                  const txt = String(el.innerText || el.textContent || '').trim();
+                  const hasMedia = !!(el.querySelector && el.querySelector('img,video,audio,a[download],.file-chip,.attachment'));
+                  if (txt.length > 0 || hasMedia) {
+                    seen.add(el);
+                    turnCount += 1;
+                  }
+                }
+              } catch (_) {}
+              if (!isOldPromptUrl && turnCount === 0) {
+                return {ok:true,fresh:true,path:path,turnCount:0,reason:'clean'};
+              }
+              let clickedNewChat = false;
+              let clickLabel = '';
+              try {
+                const directLinks = document.querySelectorAll('a[href*="/prompts/new_chat"], button[aria-label*="New chat" i], button[aria-label*="Create new prompt" i], button[aria-label*="Start new chat" i]');
+                for (let i = 0; i < directLinks.length; i++) {
+                  const el = directLinks[i];
+                  if (!visible(el)) continue;
+                  if (clickNative(el)) {
+                    clickedNewChat = true;
+                    clickLabel = textOf(el).slice(0, 80);
+                    break;
+                  }
+                }
+              } catch (_) {}
+              if (!clickedNewChat) {
+                try {
+                  const btns = document.querySelectorAll('a,button,[role="button"],[role="menuitem"]');
+                  for (let i = 0; i < btns.length && i < 1600; i++) {
+                    const el = btns[i];
+                    if (!visible(el)) continue;
+                    const t = textOf(el);
+                    if (/\b(create\s+new\s+prompt|new\s+chat|start\s+new\s+chat|cuộc\s+trò\s+chuyện\s+mới)\b/i.test(t)) {
+                      if (clickNative(el)) {
+                        clickedNewChat = true;
+                        clickLabel = t.slice(0, 80);
+                        break;
+                      }
+                    }
+                  }
+                } catch (_) {}
+              }
+              try {
+                if (window.sessionStorage) window.sessionStorage.clear();
+              } catch (_) {}
+              const reason = isOldPromptUrl ? 'old-prompt-url' : 'existing-turns';
+              emit('R40_FRESH_CHAT_ENFORCE',{reason:reason,path:path,turnCount:turnCount,clickedNewChat:clickedNewChat,clickLabel:clickLabel,targetModel:normalizeModel(targetModel||'')});
+              return {ok:true,fresh:false,reason:reason,path:path,turnCount:turnCount,clickedNewChat:clickedNewChat,clickLabel:clickLabel};
             },
             diagnostics: function() {
               return {ok:true,version:state.version,session:currentSessionProbe(),modelCount:models.size,selection:this.selectionState(),attachment:this.attachmentState(state.fileName)};

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 
 class AppPreferences(context: Context) {
+    private val appContext: Context = context.applicationContext ?: context
     private val prefs: SharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun load(): AppSettings = SettingsPolicy.sanitize(AppSettings(
@@ -151,11 +152,30 @@ class AppPreferences(context: Context) {
         prefs.edit().putBoolean(KEY_SPEAKER_DIARIZATION, enabled).apply()
     }
 
-    fun loadTranslateVoiceName(): String =
-        prefs.getString(KEY_TRANSLATE_VOICE_NAME, "").orEmpty().trim().take(120)
+    private fun isAiStudioConnectionMode(connectionMode: String): Boolean =
+        connectionMode == AiConnectionModeStore.MODE_AI_STUDIO
 
-    fun setTranslateVoiceName(name: String) {
-        prefs.edit().putString(KEY_TRANSLATE_VOICE_NAME, name.trim().take(120)).apply()
+    fun loadTranslateVoiceName(
+        connectionMode: String = AiConnectionModeStore(appContext).load(),
+    ): String {
+        val key = if (isAiStudioConnectionMode(connectionMode)) {
+            KEY_TRANSLATE_VOICE_NAME_AI_STUDIO
+        } else {
+            KEY_TRANSLATE_VOICE_NAME
+        }
+        return prefs.getString(key, "").orEmpty().trim().take(120)
+    }
+
+    fun setTranslateVoiceName(
+        name: String,
+        connectionMode: String = AiConnectionModeStore(appContext).load(),
+    ) {
+        val key = if (isAiStudioConnectionMode(connectionMode)) {
+            KEY_TRANSLATE_VOICE_NAME_AI_STUDIO
+        } else {
+            KEY_TRANSLATE_VOICE_NAME
+        }
+        prefs.edit().putString(key, name.trim().take(120)).apply()
     }
 
     fun loadTranslateVoiceLanguage(): String =
@@ -172,11 +192,27 @@ class AppPreferences(context: Context) {
         prefs.edit().putString(KEY_TRANSLATE_SYSTEM_INSTRUCTION, text.trim().take(MAX_TRANSLATE_INSTRUCTION_CHARS)).apply()
     }
 
-    fun loadScreenDescriptionVoiceName(): String =
-        prefs.getString(KEY_SCREEN_DESCRIPTION_VOICE_NAME, "").orEmpty().trim().take(120)
+    fun loadScreenDescriptionVoiceName(
+        connectionMode: String = AiConnectionModeStore(appContext).load(),
+    ): String {
+        val key = if (isAiStudioConnectionMode(connectionMode)) {
+            KEY_SCREEN_DESCRIPTION_VOICE_NAME_AI_STUDIO
+        } else {
+            KEY_SCREEN_DESCRIPTION_VOICE_NAME
+        }
+        return prefs.getString(key, "").orEmpty().trim().take(120)
+    }
 
-    fun setScreenDescriptionVoiceName(name: String) {
-        prefs.edit().putString(KEY_SCREEN_DESCRIPTION_VOICE_NAME, name.trim().take(120)).apply()
+    fun setScreenDescriptionVoiceName(
+        name: String,
+        connectionMode: String = AiConnectionModeStore(appContext).load(),
+    ) {
+        val key = if (isAiStudioConnectionMode(connectionMode)) {
+            KEY_SCREEN_DESCRIPTION_VOICE_NAME_AI_STUDIO
+        } else {
+            KEY_SCREEN_DESCRIPTION_VOICE_NAME
+        }
+        prefs.edit().putString(key, name.trim().take(120)).apply()
     }
 
     fun loadScreenDescriptionVoiceLanguage(): String =
@@ -281,9 +317,11 @@ class AppPreferences(context: Context) {
         private const val KEY_LIVE_DESCRIPTION_PROMPT = "liveDescriptionPrompt"
         private const val KEY_SPEAKER_DIARIZATION = "speakerDiarization"
         private const val KEY_TRANSLATE_VOICE_NAME = "translateVoiceName"
+        private const val KEY_TRANSLATE_VOICE_NAME_AI_STUDIO = "translateVoiceNameAiStudio"
         private const val KEY_TRANSLATE_VOICE_LANGUAGE = "translateVoiceLanguage"
         private const val KEY_TRANSLATE_SYSTEM_INSTRUCTION = "translateSystemInstruction"
         private const val KEY_SCREEN_DESCRIPTION_VOICE_NAME = "screenDescriptionVoiceName"
+        private const val KEY_SCREEN_DESCRIPTION_VOICE_NAME_AI_STUDIO = "screenDescriptionVoiceNameAiStudio"
         private const val KEY_SCREEN_DESCRIPTION_VOICE_LANGUAGE = "screenDescriptionVoiceLanguage"
         private const val KEY_PROACTIVE_VIDEO_ENABLED = "proactiveVideoEnabled"
         private const val KEY_LIVE_MIC_ENABLED = "liveMicEnabled"

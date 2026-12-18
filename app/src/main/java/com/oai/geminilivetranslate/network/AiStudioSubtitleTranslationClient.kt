@@ -213,37 +213,16 @@ $payloadJson
 
         internal fun isCompleteSubtitleJson(raw: String): Boolean {
             val text = raw.trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
             val start = text.indexOf('{')
-            if (start < 0) return false
-            var depth = 0
-            var inString = false
-            var escaped = false
-            var end = -1
-            for (i in start until text.length) {
-                val ch = text[i]
-                if (inString) {
-                    if (escaped) escaped = false
-                    else if (ch == '\\') escaped = true
-                    else if (ch == '"') inString = false
-                    continue
-                }
-                when (ch) {
-                    '"' -> inString = true
-                    '{', '[' -> depth += 1
-                    '}', ']' -> {
-                        depth -= 1
-                        if (depth < 0) return false
-                        if (depth == 0) {
-                            end = i
-                            break
-                        }
-                    }
-                }
-            }
-            if (inString || depth != 0 || end < 0) return false
+            val end = text.lastIndexOf('}')
+            if (start < 0 || end <= start) return false
             return runCatching {
                 val obj = JSONObject(text.substring(start, end + 1))
-                obj.optJSONArray("items") != null
+                obj.optJSONArray("translations") != null || obj.optJSONArray("items") != null
             }.getOrDefault(false)
         }
     }

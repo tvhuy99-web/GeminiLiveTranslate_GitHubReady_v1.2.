@@ -191,7 +191,10 @@ object AiStudioWebSessionR14DirectLiveEngine {
                     const arr=JSON.parse(decoded);
                     if(Array.isArray(arr)&&Array.isArray(arr[0])&&arr[0].length>=3&&typeof arr[0][0]==='string'&&arr[0][0].indexOf('models/')===0){
                       const prevVoice=String(arr[0][2]||'');
-                      if(prevVoice!==state.screenVoiceName){
+                      const isLivePrebuilt=/^[A-Z][a-zA-Z]{1,31}$/.test(state.screenVoiceName);
+                      if(!isLivePrebuilt){
+                        emit('STREAM_VOICE_SKIPPED',{reason:'incompatible-regional-voice',requested:state.screenVoiceName,kept:prevVoice,model:arr[0][0]});
+                      }else if(prevVoice!==state.screenVoiceName){
                         arr[0][2]=state.screenVoiceName;
                         parts[j]='req0___data__='+encodeURIComponent(JSON.stringify(arr));
                         const rebuilt=parts.join('&');

@@ -155,10 +155,7 @@ internal class VoiceActions(
     fun call(fn: JSONObject, duplex: Boolean, send: (String) -> Unit) {
         val id = fn.optString(if (duplex) "call_id" else "id")
         if (id.isBlank() || fn.optString("name") != VoiceTool.NAME) return
-        val args = fn.opt(if (duplex) "arguments" else "args")
-        val command = runCatching {
-            ScreenCommand.parse((args as? JSONObject ?: JSONObject(args.toString())).optString("command"))
-        }.getOrNull()
+        val command = VoiceTool.command(fn, duplex)
         main.post {
             if (closed.get() || !seen.add(id)) return@post
             fun reply(status: String) = send(VoiceTool.respond(duplex, id, status))

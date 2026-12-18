@@ -52,6 +52,17 @@ class VoiceActionsTest {
         assertTrue(ScreenCommand.restricted(listOf(Item("payment details", .5f, .6f))))
     }
 
+    @Test fun rejectIncompleteOrUntrustedToolArguments() {
+        val args = JSONObject().put("command", "Nhấn Open")
+        assertEquals("tap:open", VoiceTool.command(JSONObject().put("args", args), false))
+        assertEquals("tap:open", VoiceTool.command(JSONObject().put("arguments", args.toString()), true))
+        assertNull(VoiceTool.command(JSONObject(), false))
+        assertNull(VoiceTool.command(JSONObject().put("args", JSONObject.NULL), false))
+        assertNull(VoiceTool.command(JSONObject().put("arguments", "{"), true))
+        assertNull(VoiceTool.command(JSONObject().put("args", args.put("x", 85)), false))
+        assertNull(VoiceTool.command(JSONObject().put("args", JSONObject().put("command", 5)), false))
+    }
+
     @Test fun noToolsInDefaultSessions() {
         val bidi = JSONObject(GeminiScreenDescriptionLiveClient.createSetupMessage("vi")).getJSONObject("setup")
         val live = JSONObject(GeminiLiveDuplexScreenClient.createInteractionMessage("vi"))

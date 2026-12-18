@@ -1,5 +1,6 @@
 package com.oai.geminilivetranslate.network
 
+import com.oai.geminilivetranslate.actions.ScreenCommand
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -19,6 +20,17 @@ Bạn nghe được yêu cầu từ micro. Khi người dùng trực tiếp nói
                 .put("required", JSONArray().put("command")))
         return JSONArray().put(if (duplex) spec.put("type", "function")
             else JSONObject().put("functionDeclarations", JSONArray().put(spec.put("behavior", "NON_BLOCKING"))))
+    }
+
+    fun command(fn: JSONObject, duplex: Boolean): String? {
+        val args = when (val raw = fn.opt(if (duplex) "arguments" else "args")) {
+            is JSONObject -> raw
+            is String -> runCatching { JSONObject(raw) }.getOrNull() ?: return null
+            else -> return null
+        }
+        val text = args.opt("command") as? String ?: return null
+        if (args.length() != 1 || text.length !in 1..160) return null
+        return ScreenCommand.parse(text)
     }
 
     fun respond(duplex: Boolean, id: String, status: String): String {

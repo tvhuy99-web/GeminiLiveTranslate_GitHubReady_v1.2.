@@ -91,7 +91,6 @@ object AiStudioWebSessionLabScripts {
           }
 
           function recordResult(source,status,ok,text,responseType,contentType,phase,partial) {
-            // Extract timestamps locally before truncating the diagnostic preview.
             if(ok&&status>=200&&status<300){
               try{
                 const stt=window.__AIS_STT_PAGE__;

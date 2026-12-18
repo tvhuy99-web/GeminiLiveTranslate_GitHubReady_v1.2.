@@ -20,19 +20,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-/**
- * Dedicated Live Interactions API WebSocket client for Gemini Live Duplex 1 (`gemini-live-duplex-1`).
- *
- * Protocol requirements from official Google AI Studio docs (v1beta):
- * - Endpoint: `wss://generativelanguage.googleapis.com/v1beta/interactions/live` (auth: `x-goog-api-key`).
- * - `BidiGenerateContent` and mid-session discrete text turns (`input`) are NOT supported.
- * - Sessions require `"store": false` and `generation_config.thinking_level` (`low`/`medium`/`high`, never `minimal`).
- * - Continuous zero-PCM keepalive chunks (16 kHz, 16-bit mono PCM) must be streamed every 100–500 ms
- *   so full-duplex inference never stalls or hits the 60-second `session_idle_timeout`.
- * - Video frames stream at up to 1 FPS via `input.video.append` (`mime_type: "image/jpeg"`).
- * - Output audio is continuous 24 kHz PCM (`output.audio.append`) without `output.interrupted`.
- * - Always send `interaction.complete` on graceful stop so session billing ends immediately.
- */
 internal class GeminiLiveDuplexScreenClient(
     private val apiKey: String,
     private val outputLanguage: String,
@@ -501,8 +488,6 @@ internal class GeminiLiveDuplexScreenClient(
         private const val DEFAULT_VOICE_LANGUAGE = "en-US"
         private const val DEFAULT_THINKING_LEVEL = "medium"
         private const val DEFAULT_MAX_QUEUED_WIRE_BYTES = 512L * 1024L
-        // Full-duplex model clock is driven 1:1 by input audio duration:
-        // send 100 ms (3,200 bytes @ 16 kHz mono PCM16) every 100 ms with drift catch-up.
         private const val KEEPALIVE_INTERVAL_MS = 100L
         private const val REAL_AUDIO_GRACE_MS = 250L
         private const val VIDEO_MIN_INTERVAL_MS = 1_000L

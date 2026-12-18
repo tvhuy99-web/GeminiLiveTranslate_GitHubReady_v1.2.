@@ -40,7 +40,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-/** Foreground owner for a visual-only Gemini Live screen-description session. */
 class LiveVideoDescriptionService : Service() {
     private lateinit var preferences: AppPreferences
     private lateinit var logger: SessionLogger
@@ -155,7 +154,6 @@ class LiveVideoDescriptionService : Service() {
             .takeIf(String::isNotBlank)
         val selectedModel = preferences.loadScreenDescriptionLiveModel()
         val activeModel = AppPreferences.resolveActiveScreenDescriptionLiveModel(selectedModel)
-        // Strict no-fallback policy: always run the exact selected model and report errors directly.
         logger.log(2, TAG, "MODEL_SELECTED model=$activeModel modelFallback=false")
         val player = StreamingPcmPlayer(
             sampleRate = 24_000,

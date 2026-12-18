@@ -492,7 +492,6 @@ class StreamingPcmPlayer(
                 }
             }
         } catch (_: InterruptedException) {
-            // Normal shutdown
         } catch (error: Throwable) {
             if (!ringClosed) {
                 logger?.log(0, diagnosticName, "Worker ring buffer phát PCM dừng do lỗi", error)

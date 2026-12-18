@@ -653,7 +653,7 @@ class SubtitlePlaybackActivity : AppCompatActivity() {
             "Duck apply cue=$cueId durationMs=$durationMs original=${settings.originalVolume} factor=${settings.duckVolumeFactor}",
         )
         duckRestoreJob = lifecycleScope.launch {
-            delay(durationMs + 10_000L) // Hold ducked 10s if no new subtitle arrives
+            delay(durationMs + 10_000L)
             restoreDucking("timer-cue-$cueId")
         }
     }

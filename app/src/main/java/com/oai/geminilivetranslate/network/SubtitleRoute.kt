@@ -9,7 +9,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Snapshot once per translation. Retries must stay with the selected provider. */
 internal class SubtitleRoute(private val settings: AiApiSettings) {
     val proxy = settings.provider == AiApiSettingsStore.PROVIDER_OPENAI
     val provider = if (proxy) "OpenAI-compatible" else "Gemini"
@@ -28,7 +27,6 @@ internal class SubtitleRoute(private val settings: AiApiSettings) {
                 .put("response_format", JSONObject().put("type", "text")
                     .put("mime_type", "application/json").put("schema", schema))
         }
-        // Supply the same contract to proxies that lack response_format support.
         val instructions = "Chỉ trả về một đối tượng JSON hợp lệ theo JSON Schema sau, không dùng Markdown.\n$schema"
         return body.put("temperature", settings.temperature)
             .put("stream", settings.streamingEnabled)

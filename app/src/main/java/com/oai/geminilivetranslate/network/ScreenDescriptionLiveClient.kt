@@ -6,13 +6,6 @@ import com.oai.geminilivetranslate.core.SessionLogger
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-/**
- * Connection-mode aware facade for real-time visual description.
- *
- * API Key mode keeps the proven native Gemini Live WebSocket path. AI Studio mode reuses the
- * authenticated /live WebView session and injects the newest JPEG into that session's existing
- * realtime carrier. There is intentionally no automatic fallback between the two backends.
- */
 internal class ScreenDescriptionLiveClient(
     context: Context,
     private val apiKey: String?,

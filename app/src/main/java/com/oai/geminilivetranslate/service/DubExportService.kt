@@ -33,10 +33,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-/**
- * Foreground Service keeping MP4 dubbing exports alive across screen rotation,
- * leaving the app, or Activity recreation.
- */
 class DubExportService : Service() {
     data class ExportState(
         val running: Boolean = false,

@@ -19,7 +19,6 @@ import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Captures the Android screen as JPEG frames at no more than one frame per second. */
 class ScreenFrameCapture(
     context: Context,
     private val mediaProjection: MediaProjection,

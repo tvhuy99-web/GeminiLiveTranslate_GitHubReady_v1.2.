@@ -17,7 +17,6 @@ import kotlinx.coroutines.withContext
 internal class OriginalFormatExport(private val format: MediaFormatPlan) {
     private val failure = "Không thể xuất đúng định dạng ${format.name} trên thiết bị này"
 
-    // Only the Media3 path with visual effects needs an intermediate video.
     suspend fun repackage(rendered: File, output: File) {
         val video = if (format == MediaFormatPlan.WEBM) {
             listOf("-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "6", "-crf", "28", "-b:v", "0")
@@ -42,7 +41,6 @@ internal class OriginalFormatExport(private val format: MediaFormatPlan) {
             listOf("-map", "0:a:0", "-af", filters.joinToString(",")) + raw + pcm.path,
             "Không giải mã được âm thanh gốc")
         val mixer = DubMixer(clips, options.original, options.ducked, options.voice, options.queue, 48000)
-        // Rewrite aligned stereo blocks in place. Never keep the full soundtrack in RAM.
         RandomAccessFile(pcm, "rw").use { file ->
             val size = file.length()
             check(size > 0 && size % 4L == 0L) { "Âm thanh gốc không hợp lệ" }

@@ -196,7 +196,7 @@ class RobustTtsEngine(
 
         return buildList {
             if (preferredEngine.isNotBlank()) add(preferredEngine)
-            add(null) // system default is the first fallback
+            add(null)
             packages.filterNot { it == preferredEngine }.forEach(::add)
         }.distinct()
     }

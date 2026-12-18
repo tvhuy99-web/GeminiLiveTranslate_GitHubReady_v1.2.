@@ -395,15 +395,6 @@ object AiStudioWebSessionR14DirectLiveEngine {
             const hadDetectedAudioField=audioRealtimeIndex>=0&&audioRealtimeIndex<realtime.length&&realtime[audioRealtimeIndex]!=null;
             while(realtime.length<5)realtime.push(null);
 
-            // RealtimeInput protobuf fields are represented zero-based in this jspb array:
-            // [0]=legacy mediaChunks(field 1), [1]=audio(field 2), [2]=audioStreamEnd(field 3),
-            // [3]=video(field 4), [4]=text(field 5).
-            // The synthetic microphone keeps sending silent PCM forever. A text heartbeat alone
-            // therefore does not create an end-of-user-activity boundary. Convert exactly one
-            // carrier request into a turn-boundary request: remove whichever realtime field
-            // actually owns the detected PCM blob (legacy mediaChunks or audio), also clear the
-            // direct audio field defensively, mark audioStreamEnd=true, and attach heartbeat text.
-            // The next normal audio carrier reopens the stream as allowed by the Live protocol.
             if(audioRealtimeIndex===0||audioRealtimeIndex===1)realtime[audioRealtimeIndex]=null;
             realtime[1]=null;
             realtime[2]=true;

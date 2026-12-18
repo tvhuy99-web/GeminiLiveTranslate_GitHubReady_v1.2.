@@ -21,12 +21,6 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
-/**
- * Captures rear camera frames as JPEG at no more than 1 FPS for live environment description.
- *
- * Uses Android's built-in Camera2 API (no extra dependencies) and rotates frames according to
- * sensor orientation so Gemini always receives upright images.
- */
 class CameraFrameCapture(
     context: Context,
     private val logger: SessionLogger,
@@ -203,7 +197,6 @@ class CameraFrameCapture(
 
     private fun chooseSize(sizes: Array<out Size>): Size {
         if (sizes.isEmpty()) return Size(640, 480)
-        // Prefer high-detail 1280px on the longest edge so small text and signs stay sharp.
         val target = 1280
         return sizes
             .filter { maxOf(it.width, it.height) in 720..1280 }

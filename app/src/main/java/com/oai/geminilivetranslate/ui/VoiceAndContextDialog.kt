@@ -183,7 +183,7 @@ object VoiceAndContextDialog {
                 isChecked = preferences.loadLiveCameraEnabled()
             }
             root.addView(liveCameraCheckBox)
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
+            if (android.os.Build.VERSION.SDK_INT >= 30 && !isAiStudioMode) {
                 actionsBox = CheckBox(activity).apply {
                     text = "Điều khiển màn hình bằng giọng nói (thử nghiệm, API Key)"
                     minHeight = dp(48)
@@ -484,7 +484,7 @@ object VoiceAndContextDialog {
 
         val dialog = AlertDialog.Builder(activity)
             .setTitle(dialogTitle)
-            .setView(root)
+            .setView(if (liveScreenDescription) ScrollView(activity).apply { addView(root) } else root)
             .setNegativeButton("Hủy") { d, _ ->
                 previewJob?.cancel()
                 fetchJob?.cancel()

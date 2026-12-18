@@ -261,6 +261,7 @@ internal class GeminiLiveDuplexScreenClient(
         }
         when (eventType) {
             "function_call" -> {
+                if (!setupComplete.get()) return
                 val ws = activeWebSocket.get() ?: return
                 actions?.call(json, true) { if (ws === activeWebSocket.get()) ws.send(it) }
             }
@@ -338,6 +339,7 @@ internal class GeminiLiveDuplexScreenClient(
                     logger.log(1, TAG, "Server yêu cầu reconnect nhưng thiếu interaction_id")
                     return
                 }
+                actions?.cancel()
                 reconnectRequested.set(true)
                 setupComplete.set(false)
                 stopLoops()

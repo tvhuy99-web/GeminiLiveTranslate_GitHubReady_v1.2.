@@ -428,12 +428,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         voiceContextButton.setOnClickListener {
+            val hadControl = preferences.voiceActionsEnabled()
             VoiceAndContextDialog.show(
                 activity = this@MainActivity,
                 preferences = preferences,
                 apiKeys = ApiKeyStore(this@MainActivity),
                 logger = logger,
                 liveScreenDescription = isVideoDescriptionSelected() && isVideoDescriptionLiveSelected(),
+                onSaved = {
+                    if (hadControl && !preferences.voiceActionsEnabled() && LiveVideoDescriptionService.uiState.value.running) {
+                        stopLiveDescription()
+                        toast("Đã dừng phiên điều khiển. Bắt đầu lại để chỉ mô tả.")
+                    }
+                },
             )
         }
 

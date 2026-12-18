@@ -177,7 +177,9 @@ class LiveVideoDescriptionService : Service() {
         val controls = if (Build.VERSION.SDK_INT >= 30 && !useCamera && activeMicEnabled &&
             preferences.voiceActionsEnabled() && connectionMode == AiConnectionModeStore.MODE_API_KEY) {
             com.oai.geminilivetranslate.actions.ScreenGestureService.connected?.let {
-                com.oai.geminilivetranslate.actions.VoiceActions(it)
+                com.oai.geminilivetranslate.actions.VoiceActions(it) { metric ->
+                    logger.log(3, TAG, "VOICE_ACTION $metric")
+                }
             }
         } else null
         actions = controls
@@ -299,10 +301,12 @@ class LiveVideoDescriptionService : Service() {
                 }
 
                 override fun onTranscript(text: String) {
+                    controls?.describe(text)
                     appendTranscript(text)
                 }
 
                 override fun onTurnComplete() {
+                    controls?.endTurn()
                     logger.log(3, TAG, "Model turn complete; tiếp tục quan sát màn hình")
                 }
 

@@ -16,6 +16,8 @@ class ScreenGestureService : AccessibilityService() {
     }
     internal var windowEpoch = 0L
         private set
+    internal var touchEpoch = 0L
+        private set
     private var foreground = ""
     private var touching = false
 
@@ -29,11 +31,16 @@ class ScreenGestureService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         when (event.eventType) {
-            AccessibilityEvent.TYPE_TOUCH_INTERACTION_START -> touching = true
+            AccessibilityEvent.TYPE_TOUCH_INTERACTION_START -> {
+                touching = true
+                touchEpoch++
+            }
             AccessibilityEvent.TYPE_TOUCH_INTERACTION_END -> touching = false
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> foreground = event.packageName?.toString().orEmpty()
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                foreground = event.packageName?.toString().orEmpty()
+                windowEpoch++
+            }
         }
-        windowEpoch++
     }
 
     @Suppress("DEPRECATION")

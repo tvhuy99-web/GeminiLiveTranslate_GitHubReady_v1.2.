@@ -340,6 +340,7 @@ internal class GeminiScreenDescriptionLiveClient(
                 handleSessionResumptionUpdate(update, generation)
             }
             root.optJSONObject("goAway")?.let { goAway ->
+                actions?.cancel()
                 handleGoAway(goAway, generation)
             }
 
@@ -361,6 +362,7 @@ internal class GeminiScreenDescriptionLiveClient(
 
             if (root.has("toolCallCancellation")) actions?.cancel()
             root.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.let { calls ->
+                if (!setupComplete.get() || goAwayRequested.get()) return@parse
                 for (i in 0 until calls.length()) {
                     actions?.call(calls.getJSONObject(i), false) { response ->
                         if (isCurrentConnection(generation)) socket?.send(response)

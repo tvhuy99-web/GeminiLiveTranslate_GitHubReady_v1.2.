@@ -19,7 +19,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /** One per opt-in screen session. All command state lives on main. Pixels never enter a tool reply. */
-internal class VoiceActions(private val service: ScreenGestureService) {
+internal class VoiceActions(
+    private val service: ScreenGestureService,
+    private val metric: (String) -> Unit,
+) {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val reader = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
@@ -29,6 +32,12 @@ internal class VoiceActions(private val service: ScreenGestureService) {
     private val seen = mutableSetOf<String>()
     private var map: Scene? = null
     private var spoken = ""
+    private var lastMention: ScreenCommand.Item? = null
+    private var mentionAt = 0L
+    private var mentionEpoch = -1L
+    private var description = ""
+    private var newTurn = true
+    private var stopReply: (() -> Unit)? = null
     private var heardAt = 0L
     private var active: String? = null
     private var pending: (() -> Unit)? = null
@@ -69,6 +78,7 @@ internal class VoiceActions(private val service: ScreenGestureService) {
             done(null)
             return
         }
+        val started = SystemClock.elapsedRealtime()
         val w = bitmap.width.toFloat()
         val h = bitmap.height.toFloat()
         runCatching {
@@ -78,6 +88,7 @@ internal class VoiceActions(private val service: ScreenGestureService) {
                     val box = line.boundingBox ?: return@mapNotNull null
                     ScreenCommand.Item(ScreenCommand.clean(line.text), box.exactCenterX() / w, box.exactCenterY() / h)
                 } else null
+                metric("ocrMs=${SystemClock.elapsedRealtime() - started}")
                 done(if (closed.get() || items == null) null else Scene(epoch, w / h, items))
             }
         }.onFailure {
@@ -86,15 +97,34 @@ internal class VoiceActions(private val service: ScreenGestureService) {
         }
     }
 
+    fun describe(chunk: String) {
+        main.post {
+            if (closed.get()) return@post
+            description = (if (newTurn) chunk else description + chunk).takeLast(400)
+            newTurn = false
+            lastMention = map?.let { ScreenCommand.reference(it.items, description) }
+            mentionAt = SystemClock.elapsedRealtime()
+            mentionEpoch = service.windowEpoch
+        }
+    }
+
+    fun endTurn() { main.post { newTurn = true } }
+
     fun hear(text: String) {
         main.post {
             if (closed.get()) return@post
+            if (ScreenCommand.clean(text) in setOf("dừng", "hủy", "stop", "dừng lại")) {
+                stopReply?.invoke()
+                spoken = ""
+                return@post
+            }
             val now = SystemClock.elapsedRealtime()
             if (now - heardAt > 1800 || ScreenCommand.parse(spoken) != null) spoken = ""
             spoken = (spoken + text).take(160)
             heardAt = now
             if (ScreenCommand.clean(spoken) in setOf("dừng", "hủy", "stop", "dừng lại")) {
-                cancel()
+                stopReply?.invoke()
+                spoken = ""
             } else pending?.invoke()
         }
     }
@@ -102,6 +132,9 @@ internal class VoiceActions(private val service: ScreenGestureService) {
     fun cancel() {
         main.post {
             serial++
+            stopReply = null
+            lastMention = null
+            description = ""
             pending = null
             active = null
             spoken = ""
@@ -136,17 +169,21 @@ internal class VoiceActions(private val service: ScreenGestureService) {
             active = id
             val token = ++serial
             val epoch = service.windowEpoch
+            val touches = service.touchEpoch
             val start = SystemClock.elapsedRealtime()
             fun valid() = !closed.get() && serial == token && active == id
             fun finish(status: String) {
                 if (!valid()) return
+                stopReply = null
                 active = null
                 pending = null
                 spoken = ""
+                metric("result=$status durationMs=${SystemClock.elapsedRealtime() - start}")
                 reply(status)
             }
+            stopReply = { finish("cancelled") }
             // Transcriptions and tool calls may arrive in either order.
-            pending = {
+            pending = pendingCommand@{
                 if (valid() && SystemClock.elapsedRealtime() - heardAt < 4500 &&
                     ScreenCommand.parse(spoken) == command) {
                     pending = null
@@ -155,8 +192,18 @@ internal class VoiceActions(private val service: ScreenGestureService) {
                     if (android.os.Build.VERSION.SDK_INT < 30 || original == null || original.epoch != epoch) {
                         finish("scene_changed")
                     } else {
-                        verify(command, original, {
-                            valid() && service.windowEpoch == epoch && SystemClock.elapsedRealtime() - start < 3200
+                        val resolved = if (command == "refer") {
+                            val item = lastMention
+                            if (item == null || epoch != mentionEpoch || start - mentionAt !in 0L..10000L ||
+                                ScreenCommand.target(original.items, item.label)?.let { ScreenCommand.same(item, it) } != true) {
+                                finish("ask_for_label")
+                                return@pendingCommand
+                            }
+                            "tap:${item.label}"
+                        } else command
+                        lastMention = null
+                        verify(resolved, original, start, {
+                            valid() && service.touchEpoch == touches && service.windowEpoch == epoch && SystemClock.elapsedRealtime() - start < 3200
                         }, ::finish)
                     }
                 }
@@ -168,8 +215,9 @@ internal class VoiceActions(private val service: ScreenGestureService) {
     }
 
     @RequiresApi(30)
-    private fun verify(command: String, original: Scene, valid: () -> Boolean, finish: (String) -> Unit) {
+    private fun verify(command: String, original: Scene, started: Long, valid: () -> Boolean, finish: (String) -> Unit) {
         if (!valid() || !service.ready()) return finish("scene_changed")
+        if (ScreenCommand.restricted(original.items)) return finish("sensitive_screen")
         val label = command.removePrefix("tap:")
         val target = ScreenCommand.target(original.items, label)
         if (command.startsWith("tap:") && target == null) return finish("missing_or_ambiguous")
@@ -197,13 +245,22 @@ internal class VoiceActions(private val service: ScreenGestureService) {
                         recognize(bitmap, original.epoch) { fresh ->
                             if (!valid() || fresh == null || fresh.items.isEmpty() || !service.ready()) {
                                 finish("scene_changed")
+                            } else if (ScreenCommand.restricted(fresh.items)) {
+                                finish("sensitive_screen")
                             } else {
+                                val current = ScreenCommand.target(fresh.items, label)
                                 val matches = if (target != null) {
-                                    ScreenCommand.target(fresh.items, label)?.let { ScreenCommand.same(target, it) } == true
+                                    current != null && ScreenCommand.same(target, current)
                                 } else original.items.isNotEmpty() && original.items.size == fresh.items.size &&
                                     original.items.zip(fresh.items).all { (a, b) -> ScreenCommand.same(a, b) }
                                 if (!matches) finish("scene_changed")
-                                else service.perform(command, (target?.x ?: .5f) * w, (target?.y ?: .5f) * h, finish)
+                                else {
+                                    val point = if (target == null) null else current
+                                    runCatching {
+                                        metric("dispatchMs=${SystemClock.elapsedRealtime() - started}")
+                                        service.perform(command, (point?.x ?: .5f) * w, (point?.y ?: .5f) * h, finish)
+                                    }.onFailure { finish("failed") }
+                                }
                             }
                         }
                     }

@@ -10,6 +10,7 @@ import com.oai.geminilivetranslate.core.SessionLogger
 import com.oai.geminilivetranslate.core.SubtitleStore
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicReference
 
 internal class AiStudioSubtitleTranslationClient(
@@ -108,7 +109,9 @@ internal class AiStudioSubtitleTranslationClient(
 
                     override fun onLog(name: String, detail: String) {
                         val level = when {
-                            name.startsWith("R23_") || name.startsWith("R22_") || name.startsWith("R19_") -> 2
+                            name.startsWith("R23_") || name.startsWith("R22_") || name.startsWith("R19_") ||
+                                name.startsWith("R36_") || name == "R12_TERMINAL_RESULT" ||
+                                name == "R12_NATIVE_SUBMIT_ACK" || name == "R12_NATIVE_SUBMIT_RETRY" -> 2
                             name.contains("ERROR") || name.contains("TIMEOUT") -> 1
                             else -> 3
                         }
@@ -161,8 +164,8 @@ internal class AiStudioSubtitleTranslationClient(
         main.post {
             val accepted = exec.generateAttachmentNativeOnly(
                 prompt = prompt,
-                onPartial = null,
-                completionValidator = { raw -> AiStudioVideoDescriptionClient.isCompleteJsonObject(raw) },
+                onPartial = { },
+                completionValidator = { raw -> isCompleteSubtitleJson(raw) },
                 allowTextOnly = true,
             ) { result ->
                 resultRef.set(result)
@@ -207,5 +210,41 @@ $payloadJson
 
     companion object {
         private const val TAG = "SubtitleTranslate"
+
+        internal fun isCompleteSubtitleJson(raw: String): Boolean {
+            val text = raw.trim()
+            val start = text.indexOf('{')
+            if (start < 0) return false
+            var depth = 0
+            var inString = false
+            var escaped = false
+            var end = -1
+            for (i in start until text.length) {
+                val ch = text[i]
+                if (inString) {
+                    if (escaped) escaped = false
+                    else if (ch == '\\') escaped = true
+                    else if (ch == '"') inString = false
+                    continue
+                }
+                when (ch) {
+                    '"' -> inString = true
+                    '{', '[' -> depth += 1
+                    '}', ']' -> {
+                        depth -= 1
+                        if (depth < 0) return false
+                        if (depth == 0) {
+                            end = i
+                            break
+                        }
+                    }
+                }
+            }
+            if (inString || depth != 0 || end < 0) return false
+            return runCatching {
+                val obj = JSONObject(text.substring(start, end + 1))
+                obj.optJSONArray("items") != null
+            }.getOrDefault(false)
+        }
     }
 }

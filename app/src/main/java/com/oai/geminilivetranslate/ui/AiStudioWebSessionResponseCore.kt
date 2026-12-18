@@ -30,7 +30,7 @@ object AiStudioWebSessionResponseCore {
             while ((m=re.exec(text)) !== null) {
               const decoded=decodeJsonString(m[1]);
               if (typeof decoded === 'string') pieces.push(decoded);
-              if (pieces.length >= 512) break;
+              if (pieces.length >= 16384) break;
             }
             return pieces.join('');
           }
@@ -42,12 +42,12 @@ object AiStudioWebSessionResponseCore {
 
           function normalize(value) {
             const input=value && typeof value === 'object' ? value : {ok:false,error:'no-result'};
-            const raw=String(input.responseText||'');
+            const raw=String(input.fullResponseText||input.responseText||'');
             const modelText=extractModelText(raw);
             const terminal=terminalSignal(raw);
             const complete=!!input.ok && (terminal || input.partial === false);
             const out={};
-            Object.keys(input).forEach(function(k){out[k]=input[k];});
+            Object.keys(input).forEach(function(k){if(k!=='fullResponseText')out[k]=input[k];});
             out.modelText=modelText;
             out.modelTextChars=modelText.length;
             out.terminalSignal=terminal;
@@ -64,6 +64,7 @@ object AiStudioWebSessionResponseCore {
             version:'$VERSION',
             installed:false,
             lastFingerprint:'',
+            lastSourceFingerprint:'',
             normalize:normalize,
             extractModelText:extractModelText,
             getNormalized:function() {
@@ -102,6 +103,9 @@ object AiStudioWebSessionResponseCore {
             if (!net) return;
             const source=net.lastResult || net.lastProgress;
             if (!source) return;
+            const srcFp=[source.at,source.responseChars,source.phase,source.partial].join('|');
+            if (srcFp===state.lastSourceFingerprint) return;
+            state.lastSourceFingerprint=srcFp;
             const normalized=normalize(source);
             const fp=[normalized.at,normalized.responseChars,normalized.phase,normalized.modelTextChars].join('|');
             if (fp===state.lastFingerprint) return;

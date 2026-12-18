@@ -97,13 +97,14 @@ object AiStudioWebSessionLabScripts {
                 if(stt&&stt.acceptTranscription)stt.acceptTranscription(text);
               }catch(_){}
             }
-            state.lastResult = resultPayload(source,status,ok,text,responseType,contentType,phase,partial);
-            emit('GENERATE_RESULT', state.lastResult);
+            const payload = resultPayload(source,status,ok,text,responseType,contentType,phase,partial);
+            state.lastResult = Object.assign({}, payload, {fullResponseText: String(text || '').slice(0, 4000000)});
+            emit('GENERATE_RESULT', payload);
           }
 
           function recordProgress(source,status,text,responseType,contentType,phase) {
             const payload = resultPayload(source,status,status>=200&&status<300,text,responseType,contentType,phase,true);
-            state.lastProgress = payload;
+            state.lastProgress = Object.assign({}, payload, {fullResponseText: String(text || '').slice(0, 4000000)});
             emit('GENERATE_PROGRESS', {
               source:payload.source,
               status:payload.status,

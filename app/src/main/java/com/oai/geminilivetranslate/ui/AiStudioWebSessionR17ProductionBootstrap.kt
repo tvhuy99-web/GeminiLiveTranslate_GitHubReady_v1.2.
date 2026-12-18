@@ -178,9 +178,9 @@ object AiStudioWebSessionR17ProductionBootstrap {
       if(state.voiceName){
         if(!Array.isArray(node[1]))node[1]=[];
         const gc=node[1];
-        while(gc.length<=20)gc.push(null);
-        if(!Array.isArray(gc[20]))gc[20]=[];
-        const sc=gc[20];
+        while(gc.length<=15)gc.push(null);
+        if(!Array.isArray(gc[15]))gc[15]=[];
+        const sc=gc[15];
         if(!Array.isArray(sc[0]))sc[0]=[];
         const vc=sc[0];
         if(!Array.isArray(vc[0]))vc[0]=[];

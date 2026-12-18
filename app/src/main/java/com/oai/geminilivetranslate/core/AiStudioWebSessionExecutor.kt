@@ -120,7 +120,7 @@ class AiStudioWebSessionExecutor(
     fun startFileTranscribe(modelId: String) {
         sttModeModel = modelId
         requestedModelId = modelId.trim().removePrefix("models/")
-        val url = "$NEW_CHAT_URL?model=${Uri.encode(requestedModelId)}"
+        val url = "https://aistudio.google.com/u/0/prompts/new_chat?model=${Uri.encode(requestedModelId)}"
         events?.onLog("R28_STT_DIRECT_START", "model=$requestedModelId path=/u/0/prompts/new_chat")
         start(url)
     }

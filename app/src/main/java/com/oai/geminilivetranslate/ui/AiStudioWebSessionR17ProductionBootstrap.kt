@@ -29,7 +29,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
     startScans:0,startCandidates:0,startAttempts:0,startAckTimeouts:0,startStableScans:0,lastStartSignature:'',modelGuardInstalled:false,modelGuardRequests:0,
     screenVideoWaitScans:0,modelRewriteRequests:0,modelRewriteCount:0,routeKind:'other',
     instructionAttempts:0,instructionUiOpened:false,instructionAppliedAt:0,instructionCloseAttempted:false,instructionSkipped:false,
-    voiceApplied:false,voiceAttempts:0,voiceUiOpened:false,voiceDropdownOpened:false,voiceAppliedAt:0,voiceSkipped:false
+    voiceApplied:false,voiceAttempts:0,voiceUiOpened:false,voiceDropdownOpened:false,voiceSearchFilled:false,voiceAppliedAt:0,voiceSkipped:false
   };
   let synthetic=null,carrierGain=null,carrierContext=null,carrierOscillator=null,lastDiscoverySignature='';
   const clickTimes=new WeakMap();
@@ -161,8 +161,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
     try{document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',keyCode:27,bubbles:true}));}catch(_){}
     return false;
   }
-  function isLivePrebuiltVoice(v){return /^[A-Z][a-zA-Z]{1,31}$/.test(String(v||'').trim());}
-  function needsVoiceSelection(){return !!(state.screenDescription&&state.voiceName&&isLivePrebuiltVoice(state.voiceName)&&!state.voiceApplied&&!state.voiceSkipped);}
+  function needsVoiceSelection(){return !!(state.screenDescription&&state.voiceName&&!state.voiceApplied&&!state.voiceSkipped);}
   function tryApplySystemInstructions(snapshot,hasStartControl){
     if(!state.screenDescription||!state.systemPrompt||state.instructionSkipped||state.startAttempts>0)return false;
     if(state.instructionApplied){
@@ -232,7 +231,22 @@ object AiStudioWebSessionR17ProductionBootstrap {
     return true;
   }
   function voiceWordRegex(v){
-    return new RegExp('(?:^|[^a-z])'+String(v||'').trim().toLowerCase().replace(/[^a-z0-9_-]/g,'')+'(?:$|[^a-z])');
+    const clean=String(v||'').trim().toLowerCase().replace(/[^a-z0-9_ -]/g,'').replace(/[.*+?^()|[\]\\]/g,'\\$&');
+    return new RegExp('(?:^|[^a-z0-9_-])'+clean+'(?:$|[^a-z0-9_-])');
+  }
+  function findVoiceSearchInput(snapshot){
+    const pool=snapshot.all||snapshot.interactive;
+    for(let i=0;i<pool.length;i++){
+      const el=pool[i];
+      if(tag(el)!=='INPUT'||el.disabled||el.readOnly||!isVisibleEl(el))continue;
+      const tp=attr(el,'type').toLowerCase();
+      if(tp&&tp!=='text'&&tp!=='search')continue;
+      const l=label(el),am=ancestorMeta(el);
+      if(/cdk-overlay|listbox|mat-mdc-select-panel|mat-select-panel|dropdown|menu|voice|dialog/.test(am)||/search|filter|voice/.test(l)){
+        return el;
+      }
+    }
+    return null;
   }
   function findVoiceOption(snapshot,voice){
     const rx=voiceWordRegex(voice);
@@ -258,7 +272,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
     return best;
   }
   function findVoiceControl(snapshot){
-    const knownVoice=/\b(puck|charon|kore|fenrir|aoede|leda|orus|zephyr|achernar|achird|algenib|algieba|alnilam|autonoe|callirrhoe|despina|enceladus|erinome|gacrux|iapetus|laomedeia|pulcherrima|rasalgethi|sadachbia|sadaltager|schedar|sulafat|umbriel|vindemiatrix|zubenelgenubi)\b/;
+    const knownVoice=/\b(fola|puck|charon|kore|fenrir|aoede|leda|orus|zephyr|achernar|achird|algenib|algieba|alnilam|autonoe|callirrhoe|despina|enceladus|erinome|gacrux|iapetus|laomedeia|pulcherrima|rasalgethi|sadachbia|sadaltager|schedar|sulafat|umbriel|vindemiatrix|zubenelgenubi)\b/;
     let best=null;
     const pool=snapshot.all||snapshot.interactive;
     for(let i=0;i<pool.length;i++){
@@ -303,13 +317,6 @@ object AiStudioWebSessionR17ProductionBootstrap {
   }
   function tryApplyVoiceSelection(snapshot,hasStartControl){
     if(!state.screenDescription||!state.voiceName||state.startAttempts>0)return false;
-    if(!isLivePrebuiltVoice(state.voiceName)){
-      if(!state.voiceSkipped){
-        state.voiceSkipped=true;
-        diag('VOICE_UI_SKIPPED',{reason:'incompatible-regional-voice',requested:state.voiceName});
-      }
-      return false;
-    }
     if(state.voiceSkipped){
       if((state.instructionUiOpened||state.voiceUiOpened)&&!state.instructionCloseAttempted){
         closeInstructionOverlay(snapshot);
@@ -339,6 +346,23 @@ object AiStudioWebSessionR17ProductionBootstrap {
         diag('VOICE_UI_APPLIED',{voice:state.voiceName,via:'option-click',label:opt.label,attempts:state.voiceAttempts});
         state.lastBlocker='settling-voice-selection';
         return true;
+      }
+    }
+    if(state.voiceDropdownOpened&&!state.voiceSearchFilled){
+      const searchEl=findVoiceSearchInput(snapshot);
+      if(searchEl){
+        try{
+          const desc=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value');
+          try{searchEl.focus();}catch(_){}
+          if(desc&&typeof desc.set==='function')desc.set.call(searchEl,state.voiceName);
+          else searchEl.value=state.voiceName;
+          searchEl.dispatchEvent(new Event('input',{bubbles:true,cancelable:true}));
+          searchEl.dispatchEvent(new Event('change',{bubbles:true,cancelable:true}));
+          state.voiceSearchFilled=true;
+          diag('VOICE_UI_SEARCH',{voice:state.voiceName});
+          state.lastBlocker='searching-voice-option';
+          return true;
+        }catch(_){}
       }
     }
     const ctrl=findVoiceControl(snapshot);
@@ -671,7 +695,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
       startScans:state.startScans,startCandidates:state.startCandidates,startAttempts:state.startAttempts,startAckTimeouts:state.startAckTimeouts,startStableScans:state.startStableScans,screenVideoWaitScans:state.screenVideoWaitScans,modelGuardInstalled:state.modelGuardInstalled,modelGuardRequests:state.modelGuardRequests,modelRewriteRequests:state.modelRewriteRequests,modelRewriteCount:state.modelRewriteCount,
       routeKind:state.routeKind,lastAction:state.lastAction,lastActionAgeMs:state.lastActionAt?Date.now()-state.lastActionAt:-1,lastTickAgeMs:state.lastTickAt?Date.now()-state.lastTickAt:-1};
   }
-  function resetAutomation(){state.startAttempts=0;state.startCandidates=0;state.startAckTimeouts=0;state.startStableScans=0;state.screenVideoWaitScans=0;state.lastStartSignature='';state.setupObserved=false;state.lastAction='';state.lastActionAt=0;state.instructionApplied=false;state.instructionAttempts=0;state.instructionUiOpened=false;state.instructionAppliedAt=0;state.instructionCloseAttempted=false;state.instructionSkipped=false;state.voiceApplied=false;state.voiceAttempts=0;state.voiceUiOpened=false;state.voiceDropdownOpened=false;state.voiceAppliedAt=0;state.voiceSkipped=false;state.stage='discover';state.lastBlocker='waiting-start';tick();return describe();}
+  function resetAutomation(){state.startAttempts=0;state.startCandidates=0;state.startAckTimeouts=0;state.startStableScans=0;state.screenVideoWaitScans=0;state.lastStartSignature='';state.setupObserved=false;state.lastAction='';state.lastActionAt=0;state.instructionApplied=false;state.instructionAttempts=0;state.instructionUiOpened=false;state.instructionAppliedAt=0;state.instructionCloseAttempted=false;state.instructionSkipped=false;state.voiceApplied=false;state.voiceAttempts=0;state.voiceUiOpened=false;state.voiceDropdownOpened=false;state.voiceSearchFilled=false;state.voiceAppliedAt=0;state.voiceSkipped=false;state.stage='discover';state.lastBlocker='waiting-start';tick();return describe();}
 
   installModelGuard();installSyntheticGum();installOutputMute();
   window.__AIS_R17_PRODUCTION__={version:VERSION,configure:configure,setCarrierActive:setCarrierActive,describe:describe,resetAutomation:resetAutomation};

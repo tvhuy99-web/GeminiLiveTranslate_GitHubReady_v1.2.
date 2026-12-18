@@ -50,6 +50,8 @@ object VoiceAndContextDialog {
         val density = activity.resources.displayMetrics.density
         fun dp(value: Int): Int = (value * density).toInt()
 
+        val isAiStudioMode = AiConnectionModeStore(activity).load() == AiConnectionModeStore.MODE_AI_STUDIO
+
         var selectedLanguage = if (liveScreenDescription) {
             preferences.loadScreenDescriptionVoiceLanguage()
         } else {
@@ -61,10 +63,13 @@ object VoiceAndContextDialog {
             preferences.loadTranslateVoiceName()
         }
         var loadedVoices: List<GeminiVoiceOption> = GeminiVoiceCatalogClient.BUILTIN_VOICES
+        var aiStudioCatalogModel = ""
+        var aiStudioAllVoices: List<GeminiVoiceOption>? = null
         var filterQuery = ""
         var previewingVoiceId: String? = null
         var previewJob: Job? = null
         var fetchJob: Job? = null
+        var voiceCatalogLoader: AiStudioVoiceCatalogLoader? = null
         val previewPlayer = GeminiVoiceCatalogClient.VoicePreviewPlayer(activity, logger)
 
         var defaultVoiceButton: Button? = null
@@ -128,6 +133,7 @@ object VoiceAndContextDialog {
         var proactiveVideoCheckBox: CheckBox? = null
         var liveMicCheckBox: CheckBox? = null
         var liveCameraCheckBox: CheckBox? = null
+        var liveModelSpinner: Spinner? = null
         val liveModelOptions = listOf(
             AppPreferences.SCREEN_DESCRIPTION_MODEL_GEMINI_LIVE_1 to "Gemini Live 1",
             AppPreferences.SCREEN_DESCRIPTION_MODEL_GEMINI_4_LIVE to "Gemini 4 Live",
@@ -143,7 +149,7 @@ object VoiceAndContextDialog {
             }
             root.addView(liveModelLabel)
 
-            val liveModelSpinner = Spinner(activity).apply {
+            liveModelSpinner = Spinner(activity).apply {
                 minimumHeight = dp(48)
                 contentDescription = "Chọn mô hình mô tả thời gian thực"
                 adapter = ArrayAdapter(
@@ -152,15 +158,7 @@ object VoiceAndContextDialog {
                     liveModelOptions.map { it.second },
                 )
                 val initialIndex = liveModelOptions.indexOfFirst { it.first == selectedLiveModel }.coerceAtLeast(0)
-                setSelection(initialIndex)
-                onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                    override fun onItemSelected(parent: AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
-                        selectedLiveModel = liveModelOptions.getOrNull(position)?.first
-                            ?: AppPreferences.DEFAULT_SCREEN_DESCRIPTION_LIVE_MODEL
-                    }
-
-                    override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-                }
+                setSelection(initialIndex, false)
             }
             root.addView(liveModelSpinner)
 
@@ -220,7 +218,11 @@ object VoiceAndContextDialog {
         }
         root.addView(contextInput)
 
-        val defaultVoiceLabel = "Mặc định (Nhân bản giọng gốc)"
+        val defaultVoiceLabel = if (liveScreenDescription) {
+            "Mặc định (Giọng mặc định của mô hình)"
+        } else {
+            "Mặc định (Nhân bản giọng gốc)"
+        }
 
         fun refreshVoiceButtonStates() {
             val defaultBtn = defaultVoiceButton
@@ -263,11 +265,10 @@ object VoiceAndContextDialog {
             previewingVoiceId = voice.id
             refreshVoiceButtonStates()
 
-            val useAiStudio = AiConnectionModeStore(activity).load() == AiConnectionModeStore.MODE_AI_STUDIO
             val apiKey = apiKeys.orderedGeminiKeys().firstOrNull()
             previewJob = activity.lifecycleScope.launch {
                 val result = withContext(Dispatchers.IO) {
-                    previewPlayer.preview(voice.id, selectedLanguage, apiKey, useAiStudio)
+                    previewPlayer.preview(voice.id, selectedLanguage, apiKey, isAiStudioMode)
                 }
                 if (previewingVoiceId == voice.id) {
                     previewingVoiceId = null
@@ -287,25 +288,21 @@ object VoiceAndContextDialog {
             voiceListContainer.removeAllViews()
             rowBindings.clear()
 
-            if (!liveScreenDescription) {
-                val defaultBtn = Button(activity).apply {
-                    isAllCaps = false
-                    minHeight = dp(48)
-                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                    )
-                    setOnClickListener {
-                        selectedVoice = ""
-                        refreshVoiceButtonStates()
-                    }
+            val defaultBtn = Button(activity).apply {
+                isAllCaps = false
+                minHeight = dp(48)
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
+                setOnClickListener {
+                    selectedVoice = ""
+                    refreshVoiceButtonStates()
                 }
-                defaultVoiceButton = defaultBtn
-                voiceListContainer.addView(defaultBtn)
-            } else {
-                defaultVoiceButton = null
             }
+            defaultVoiceButton = defaultBtn
+            voiceListContainer.addView(defaultBtn)
 
             val q = filterQuery.trim().lowercase()
             val filtered = if (q.isEmpty()) {
@@ -357,12 +354,55 @@ object VoiceAndContextDialog {
             refreshVoiceButtonStates()
         }
 
+        fun currentAiStudioModel(): String = if (liveScreenDescription) {
+            selectedLiveModel
+        } else {
+            AiStudioWebSessionR17ProductionBootstrap.TRANSLATE_MODEL
+        }
+
         fun loadVoicesFor(languageCode: String) {
             fetchJob?.cancel()
+            voiceCatalogLoader?.cancel()
+
+            if (isAiStudioMode) {
+                val targetModel = AiStudioVoiceCatalogLoader.normalizeModel(currentAiStudioModel())
+                val cached = if (aiStudioCatalogModel == targetModel && !aiStudioAllVoices.isNullOrEmpty()) {
+                    aiStudioAllVoices
+                } else {
+                    AiStudioVoiceCatalogLoader.getCached(targetModel)
+                }
+                if (!cached.isNullOrEmpty()) {
+                    aiStudioCatalogModel = targetModel
+                    aiStudioAllVoices = cached
+                    val filtered = AiStudioVoiceCatalogLoader.filterByLanguage(cached, languageCode)
+                    loadedVoices = filtered
+                    statusView.text = "Sẵn có ${filtered.size}/${cached.size} giọng AI Studio ($targetModel)"
+                    rebuildVoiceButtons()
+                    return
+                }
+                statusView.text = "Đang tải danh sách giọng từ AI Studio ($targetModel)..."
+                val loader = AiStudioVoiceCatalogLoader(activity, logger)
+                voiceCatalogLoader = loader
+                loader.load(targetModel) { fetched, _ ->
+                    if (fetched.isNotEmpty()) {
+                        aiStudioCatalogModel = targetModel
+                        aiStudioAllVoices = fetched
+                        val filtered = AiStudioVoiceCatalogLoader.filterByLanguage(fetched, selectedLanguage)
+                        loadedVoices = filtered
+                        statusView.text = "Tìm thấy ${filtered.size}/${fetched.size} giọng AI Studio ($targetModel)"
+                    } else {
+                        loadedVoices = GeminiVoiceCatalogClient.BUILTIN_VOICES
+                        statusView.text = "Sẵn có ${loadedVoices.size} giọng chuẩn (chế độ AI Studio)"
+                    }
+                    rebuildVoiceButtons()
+                }
+                return
+            }
+
             val apiKey = apiKeys.orderedGeminiKeys().firstOrNull()
             if (apiKey.isNullOrBlank()) {
                 loadedVoices = GeminiVoiceCatalogClient.BUILTIN_VOICES
-                statusView.text = "Sẵn có ${loadedVoices.size} giọng chuẩn (chế độ AI Studio)"
+                statusView.text = "Sẵn có ${loadedVoices.size} giọng chuẩn (chưa có API Key)"
                 rebuildVoiceButtons()
                 return
             }
@@ -394,6 +434,21 @@ object VoiceAndContextDialog {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
 
+        liveModelSpinner?.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val nextModel = liveModelOptions.getOrNull(position)?.first
+                    ?: AppPreferences.DEFAULT_SCREEN_DESCRIPTION_LIVE_MODEL
+                if (nextModel != selectedLiveModel) {
+                    selectedLiveModel = nextModel
+                    if (isAiStudioMode) {
+                        loadVoicesFor(selectedLanguage)
+                    }
+                }
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+
         rebuildVoiceButtons()
         loadVoicesFor(selectedLanguage)
 
@@ -409,12 +464,14 @@ object VoiceAndContextDialog {
             .setNegativeButton("Hủy") { d, _ ->
                 previewJob?.cancel()
                 fetchJob?.cancel()
+                voiceCatalogLoader?.cancel()
                 previewPlayer.stop()
                 d.dismiss()
             }
             .setPositiveButton("OK") { d, _ ->
                 previewJob?.cancel()
                 fetchJob?.cancel()
+                voiceCatalogLoader?.cancel()
                 previewPlayer.stop()
                 val textValue = contextInput.text?.toString().orEmpty()
                 if (liveScreenDescription) {
@@ -438,6 +495,7 @@ object VoiceAndContextDialog {
         dialog.setOnDismissListener {
             previewJob?.cancel()
             fetchJob?.cancel()
+            voiceCatalogLoader?.cancel()
             previewPlayer.stop()
         }
         dialog.show()

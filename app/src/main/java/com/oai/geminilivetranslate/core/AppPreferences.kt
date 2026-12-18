@@ -255,6 +255,13 @@ class AppPreferences(context: Context) {
         prefs.edit().putBoolean(KEY_LIVE_CAMERA_ENABLED, enabled).apply()
     }
 
+    fun loadLiveScreenControlEnabled(): Boolean =
+        prefs.getBoolean(KEY_LIVE_SCREEN_CONTROL_ENABLED, false)
+
+    fun setLiveScreenControlEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LIVE_SCREEN_CONTROL_ENABLED, enabled).apply()
+    }
+
     fun loadAiStudioWebViewVisible(): Boolean = prefs.getBoolean(KEY_AI_STUDIO_WEBVIEW_VISIBLE, false)
 
     fun setAiStudioWebViewVisible(visible: Boolean) {
@@ -326,6 +333,7 @@ class AppPreferences(context: Context) {
         private const val KEY_PROACTIVE_VIDEO_ENABLED = "proactiveVideoEnabled"
         private const val KEY_LIVE_MIC_ENABLED = "liveMicEnabled"
         private const val KEY_LIVE_CAMERA_ENABLED = "liveCameraEnabled"
+        private const val KEY_LIVE_SCREEN_CONTROL_ENABLED = "liveScreenControlEnabled"
         private const val KEY_SCREEN_DESCRIPTION_LIVE_MODEL = "screenDescriptionLiveModel"
         const val SCREEN_DESCRIPTION_MODEL_GEMINI_LIVE_1 = "gemini-live-1"
         const val SCREEN_DESCRIPTION_MODEL_GEMINI_4_LIVE = "gemini-4-live"

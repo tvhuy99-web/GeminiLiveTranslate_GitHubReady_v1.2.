@@ -40,6 +40,7 @@ import com.oai.geminilivetranslate.core.SessionUiState
 import com.oai.geminilivetranslate.core.SourceMode
 import com.oai.geminilivetranslate.databinding.ActivityMainBinding
 import com.oai.geminilivetranslate.service.LiveVideoDescriptionService
+import com.oai.geminilivetranslate.service.ScreenControlAccessibilityService
 import com.oai.geminilivetranslate.service.TranslationService
 import com.oai.geminilivetranslate.ui.HistoryActivity
 import com.oai.geminilivetranslate.ui.LogViewerActivity
@@ -816,6 +817,9 @@ class MainActivity : AppCompatActivity() {
                 liveCameraPermission.launch(Manifest.permission.CAMERA)
             }
             return
+        }
+        if (preferences.loadLiveScreenControlEnabled() && !ScreenControlAccessibilityService.isEnabled(this)) {
+            toast("Hãy bật 'Gemini Live - Điều khiển màn hình' trong Cài đặt Trợ năng để chạm màn hình")
         }
         val manager = getSystemService(MediaProjectionManager::class.java)
         liveProjectionPermission.launch(manager.createScreenCaptureIntent())

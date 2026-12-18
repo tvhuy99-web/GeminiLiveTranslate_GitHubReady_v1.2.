@@ -26,6 +26,7 @@ import com.oai.geminilivetranslate.core.AppPreferences
 import com.oai.geminilivetranslate.core.SessionLogger
 import com.oai.geminilivetranslate.network.GeminiVoiceCatalogClient
 import com.oai.geminilivetranslate.network.GeminiVoiceOption
+import com.oai.geminilivetranslate.service.ScreenControlAccessibilityService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -133,6 +134,7 @@ object VoiceAndContextDialog {
         var proactiveVideoCheckBox: CheckBox? = null
         var liveMicCheckBox: CheckBox? = null
         var liveCameraCheckBox: CheckBox? = null
+        var liveScreenControlCheckBox: CheckBox? = null
         var liveModelSpinner: Spinner? = null
         val liveModelOptions = listOf(
             AppPreferences.SCREEN_DESCRIPTION_MODEL_GEMINI_LIVE_1 to "Gemini Live 1",
@@ -182,6 +184,31 @@ object VoiceAndContextDialog {
                 isChecked = preferences.loadLiveCameraEnabled()
             }
             root.addView(liveCameraCheckBox)
+
+            liveScreenControlCheckBox = CheckBox(activity).apply {
+                text = "Điều khiển chạm màn hình theo giọng nói"
+                minHeight = dp(48)
+                isChecked = preferences.loadLiveScreenControlEnabled()
+                setOnCheckedChangeListener { _, isChecked ->
+                    if (isChecked) {
+                        if (liveMicCheckBox?.isChecked == false) {
+                            liveMicCheckBox?.isChecked = true
+                            Toast.makeText(activity, "Đã tự bật micro để nhận lệnh giọng nói", Toast.LENGTH_SHORT).show()
+                        }
+                        if (!ScreenControlAccessibilityService.isEnabled(activity)) {
+                            AlertDialog.Builder(activity)
+                                .setTitle("Bật dịch vụ điều khiển màn hình")
+                                .setMessage("Để ứng dụng có thể chạm và vuốt trực tiếp trên màn hình (kể cả giao diện không tiếp cận), hãy bật mục "Gemini Live - Điều khiển màn hình" trong Cài đặt Trợ năng của Android.")
+                                .setNegativeButton("Để sau", null)
+                                .setPositiveButton("Mở Cài đặt Trợ năng") { _, _ ->
+                                    ScreenControlAccessibilityService.openAccessibilitySettings(activity)
+                                }
+                                .show()
+                        }
+                    }
+                }
+            }
+            root.addView(liveScreenControlCheckBox)
         }
 
         val contextLabel = TextView(activity).apply {
@@ -481,6 +508,7 @@ object VoiceAndContextDialog {
                     proactiveVideoCheckBox?.let { preferences.setProactiveVideoEnabled(it.isChecked) }
                     liveMicCheckBox?.let { preferences.setLiveMicEnabled(it.isChecked) }
                     liveCameraCheckBox?.let { preferences.setLiveCameraEnabled(it.isChecked) }
+                    liveScreenControlCheckBox?.let { preferences.setLiveScreenControlEnabled(it.isChecked) }
                     preferences.setScreenDescriptionLiveModel(selectedLiveModel)
                 } else {
                     preferences.setTranslateVoiceLanguage(selectedLanguage)

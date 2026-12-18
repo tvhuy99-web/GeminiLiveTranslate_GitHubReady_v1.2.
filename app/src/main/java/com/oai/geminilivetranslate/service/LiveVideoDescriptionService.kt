@@ -29,6 +29,8 @@ import com.oai.geminilivetranslate.core.ApiKeyStore
 import com.oai.geminilivetranslate.core.AppPreferences
 import com.oai.geminilivetranslate.core.LanguageCatalog
 import com.oai.geminilivetranslate.core.SessionLogger
+import com.oai.geminilivetranslate.core.ScreenControlProtocol
+import org.json.JSONObject
 import com.oai.geminilivetranslate.network.GeminiScreenDescriptionLiveClient
 import com.oai.geminilivetranslate.network.GeminiApiErrorClassifier
 import com.oai.geminilivetranslate.network.ScreenDescriptionLiveClient
@@ -53,6 +55,8 @@ class LiveVideoDescriptionService : Service() {
     private var micEchoCanceler: AcousticEchoCanceler? = null
     private var micThread: Thread? = null
     private var activeMicEnabled: Boolean = false
+    private var activeScreenControlEnabled: Boolean = false
+    private var screenControlExecutor: ScreenControlExecutor? = null
     private var projectionCallback: MediaProjection.Callback? = null
     private val stopping = AtomicBoolean(false)
     private val frameDispatchSeq = AtomicLong(0L)
@@ -90,7 +94,9 @@ class LiveVideoDescriptionService : Service() {
         publish("Đang khởi động...", running = true, transcriptText = "", error = null)
         val useCamera = intent.getBooleanExtra(EXTRA_USE_CAMERA, preferences.loadLiveCameraEnabled())
         activeUseCamera = useCamera
-        val micRequested = preferences.loadLiveMicEnabled()
+        val screenControlRequested = preferences.loadLiveScreenControlEnabled() && !useCamera
+        activeScreenControlEnabled = screenControlRequested
+        val micRequested = preferences.loadLiveMicEnabled() || screenControlRequested
         val hasMicPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         activeMicEnabled = micRequested && hasMicPerm
         if (micRequested && !hasMicPerm) {
@@ -228,6 +234,7 @@ class LiveVideoDescriptionService : Service() {
                 mediaProjection = requireNotNull(projection),
                 logger = logger,
                 onFrame = dispatchFrame,
+                drawCoordinateGrid = activeScreenControlEnabled,
             )
         }
         logger.log(
@@ -237,6 +244,22 @@ class LiveVideoDescriptionService : Service() {
                 "startCondition=listener.onSetupComplete connectionMode=$connectionMode " +
                 "note=no-Android-JPEG-is-produced-before-this-callback",
         )
+
+        if (activeScreenControlEnabled) {
+            screenControlExecutor = ScreenControlExecutor(
+                context = this,
+                logger = logger,
+                captureLumaSnapshot = { frameCapture?.latestLumaSnapshot() },
+                hasScreenChangedSince = { prev -> frameCapture?.hasScreenChangedSince(prev) },
+                requestImmediateFrame = { frameCapture?.requestImmediateFrame() },
+            )
+            logger.log(
+                2,
+                TAG,
+                "SCREEN_CONTROL_ENABLED accessibilityReady=${ScreenControlAccessibilityService.current() != null} " +
+                    "enabledInSettings=${ScreenControlAccessibilityService.isEnabled(this)}",
+            )
+        }
 
         val outputLanguage = LanguageCatalog.displayName(settings.targetLanguage)
         val selectedBackend = if (connectionMode == AiConnectionModeStore.MODE_AI_STUDIO) "ai_studio" else "api_key"
@@ -290,7 +313,22 @@ class LiveVideoDescriptionService : Service() {
                 }
 
                 override fun onTranscript(text: String) {
-                    appendTranscript(text)
+                    if (activeScreenControlEnabled && selectedBackend == "ai_studio") {
+                        screenControlExecutor?.executeInlineCommandsAsync(text)
+                        val cleaned = ScreenControlProtocol.stripInlineCommands(text)
+                        if (cleaned.isNotBlank()) appendTranscript(cleaned)
+                    } else {
+                        appendTranscript(text)
+                    }
+                }
+
+                override fun onToolCall(callId: String, name: String, args: JSONObject) {
+                    if (!activeScreenControlEnabled || stopping.get()) return
+                    screenControlExecutor?.executeToolCallAsync(callId, name, args) { result ->
+                        if (!stopping.get()) {
+                            liveClient?.sendToolResponse(callId, name, result)
+                        }
+                    }
                 }
 
                 override fun onTurnComplete() {
@@ -316,6 +354,7 @@ class LiveVideoDescriptionService : Service() {
             proactiveVideo = preferences.loadProactiveVideoEnabled(),
             model = activeModel,
             micEnabled = activeMicEnabled,
+            screenControlEnabled = activeScreenControlEnabled,
         )
         liveClient = client
         logger.log(
@@ -372,6 +411,9 @@ class LiveVideoDescriptionService : Service() {
         }
 
         stopMicCapture()
+        runCatching { screenControlExecutor?.close() }
+        screenControlExecutor = null
+        activeScreenControlEnabled = false
         runCatching { cameraCapture?.close() }
         cameraCapture = null
         runCatching { frameCapture?.close() }

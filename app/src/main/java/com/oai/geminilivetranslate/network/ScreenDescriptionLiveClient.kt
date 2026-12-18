@@ -3,6 +3,8 @@ package com.oai.geminilivetranslate.network
 import android.content.Context
 import com.oai.geminilivetranslate.core.AiConnectionModeStore
 import com.oai.geminilivetranslate.core.SessionLogger
+import com.oai.geminilivetranslate.core.ScreenControlProtocol
+import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -19,6 +21,7 @@ internal class ScreenDescriptionLiveClient(
     private val proactiveVideo: Boolean = true,
     private val model: String = GeminiScreenDescriptionLiveClient.MODEL,
     private val micEnabled: Boolean = false,
+    private val screenControlEnabled: Boolean = false,
 ) {
     interface Listener {
         fun onSetupComplete()
@@ -26,6 +29,7 @@ internal class ScreenDescriptionLiveClient(
         fun onTranscript(text: String)
         fun onTurnComplete() = Unit
         fun onInterrupted() = Unit
+        fun onToolCall(callId: String, name: String, args: JSONObject) = Unit
         fun onError(error: Throwable)
         fun onClosed(reason: String)
     }
@@ -123,6 +127,29 @@ internal class ScreenDescriptionLiveClient(
         }
     }
 
+    fun sendToolResponse(callId: String, name: String, response: JSONObject): SendResult {
+        if (closed.get()) return SendResult.CLOSED
+        return when {
+            duplexApiBackend != null -> when (duplexApiBackend?.sendToolResponse(callId, name, response)) {
+                GeminiLiveDuplexScreenClient.SendResult.SENT -> SendResult.SENT
+                GeminiLiveDuplexScreenClient.SendResult.NOT_READY -> SendResult.NOT_READY
+                GeminiLiveDuplexScreenClient.SendResult.BACKPRESSURED -> SendResult.BACKPRESSURED
+                GeminiLiveDuplexScreenClient.SendResult.CLOSED -> SendResult.CLOSED
+                GeminiLiveDuplexScreenClient.SendResult.FAILED -> SendResult.FAILED
+                null -> SendResult.NOT_READY
+            }
+            apiBackend != null -> when (apiBackend?.sendToolResponse(callId, name, response)) {
+                GeminiScreenDescriptionLiveClient.SendResult.SENT -> SendResult.SENT
+                GeminiScreenDescriptionLiveClient.SendResult.NOT_READY -> SendResult.NOT_READY
+                GeminiScreenDescriptionLiveClient.SendResult.BACKPRESSURED -> SendResult.BACKPRESSURED
+                GeminiScreenDescriptionLiveClient.SendResult.CLOSED -> SendResult.CLOSED
+                GeminiScreenDescriptionLiveClient.SendResult.FAILED -> SendResult.FAILED
+                null -> SendResult.NOT_READY
+            }
+            else -> SendResult.NOT_READY
+        }
+    }
+
     fun close(graceful: Boolean = true) {
         if (!closed.compareAndSet(false, true)) return
         studioSetupComplete.set(false)
@@ -160,12 +187,15 @@ internal class ScreenDescriptionLiveClient(
                     override fun onTranscript(text: String) = listener.onTranscript(text)
                     override fun onTurnComplete() = listener.onTurnComplete()
                     override fun onInterrupted() = listener.onInterrupted()
+                    override fun onToolCall(callId: String, name: String, args: JSONObject) =
+                        listener.onToolCall(callId, name, args)
                     override fun onError(error: Throwable) = listener.onError(error)
                     override fun onClosed(reason: String) = listener.onClosed(reason)
                 },
                 systemPrompt = systemPrompt,
                 voiceName = voiceName,
                 voiceLanguage = voiceLanguage,
+                screenControlEnabled = screenControlEnabled,
             )
             duplexApiBackend = duplex
             duplex.connect()
@@ -181,6 +211,8 @@ internal class ScreenDescriptionLiveClient(
                 override fun onTranscript(text: String) = listener.onTranscript(text)
                 override fun onTurnComplete() = listener.onTurnComplete()
                 override fun onInterrupted() = listener.onInterrupted()
+                override fun onToolCall(callId: String, name: String, args: JSONObject) =
+                    listener.onToolCall(callId, name, args)
                 override fun onError(error: Throwable) = listener.onError(error)
                 override fun onClosed(reason: String) = listener.onClosed(reason)
             },
@@ -188,16 +220,22 @@ internal class ScreenDescriptionLiveClient(
             voiceName = voiceName,
             proactiveVideo = proactiveVideo,
             model = model,
+            screenControlEnabled = screenControlEnabled,
         )
         apiBackend = backend
         backend.connect()
     }
 
     private fun connectAiStudio() {
-        val resolvedPrompt = systemPrompt
+        val basePrompt = systemPrompt
             ?.trim()
             ?.takeIf(String::isNotBlank)
             ?: GeminiScreenDescriptionLiveClient.systemInstruction(outputLanguageDisplay)
+        val resolvedPrompt = if (screenControlEnabled) {
+            ScreenControlProtocol.appendControlInstructions(basePrompt, useNativeTools = false)
+        } else {
+            basePrompt
+        }
         val backend = AiStudioWebRealtimeClient(
             targetLanguage = outputLanguageCode,
             operationMode = GeminiLiveClient.OperationMode.TRANSLATE,

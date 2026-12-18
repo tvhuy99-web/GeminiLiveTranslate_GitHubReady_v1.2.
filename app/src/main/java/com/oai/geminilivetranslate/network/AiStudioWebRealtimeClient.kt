@@ -837,7 +837,7 @@ internal class AiStudioWebRealtimeClient(
                 if (screenBridge != null) lastScreenVideoState = screenBridge.toString()
                 if (directScreen != null) lastDirectState = directScreen.toString()
                 updateBootstrapProgress(bootstrap)
-                logger.log(2, "AiStudioBootstrap", "CONFIGURED target=$targetLanguage transcribe=$transcribe screenDescription=$screenDescription model=${targetLiveModel()} languageGuardConfigured=$languageGuardConfigured screenHeartbeat=${directScreen?.optBoolean("screenHeartbeatEnabled", false) == true}")
+                logger.log(2, "AiStudioBootstrap", "CONFIGURED target=$targetLanguage transcribe=$transcribe screenDescription=$screenDescription model=${targetLiveModel()} voice=${voiceName.orEmpty().ifBlank { "DEFAULT" }} promptChars=${effectivePrompt.length} languageGuardConfigured=$languageGuardConfigured screenHeartbeat=${directScreen?.optBoolean("screenHeartbeatEnabled", false) == true}")
             } else if (decoded.isNotBlank()) {
                 logger.log(2, "AiStudioBootstrap", "CONFIG_PENDING bootstrapOk=$bootstrapOk languageOk=$languageOk screenOk=$screenOk directScreenOk=$directScreenOk ${safe(decoded, 1200)}")
             }
@@ -1132,6 +1132,8 @@ internal class AiStudioWebRealtimeClient(
             val parsed = runCatching { JSONObject(text) }.getOrNull()
             val kind = parsed?.optString("kind").orEmpty()
             when {
+                kind == "R17_TRANSLATION_CONFIG_GUARD" || kind == "R17_SCREEN_SETUP_GUARD" ->
+                    logger.log(2, "AiStudioBootstrap", "JS_$kind ${safe(text, 2800)}")
                 kind.startsWith("R17_") -> logger.log(3, "AiStudioBootstrap", "JS_$kind ${safe(text, 2800)}")
                 kind.startsWith("R183_") -> logger.log(if (kind.contains("ERROR")) 1 else 2, "AiStudioLanguage", "JS_$kind ${safe(text, 2800)}")
                 kind.startsWith("R19_FORENSIC_") -> logger.log(1, "AiStudioScreenVideo", "JS_$kind ${safe(text, 800)}")

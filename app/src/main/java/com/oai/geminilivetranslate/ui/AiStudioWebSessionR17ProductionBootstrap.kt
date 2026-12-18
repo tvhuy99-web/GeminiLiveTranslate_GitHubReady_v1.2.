@@ -152,6 +152,25 @@ object AiStudioWebSessionR17ProductionBootstrap {
     const keys=Object.keys(node);for(let i=0;i<keys.length;i++){const r=patchTranslationTree(node[keys[i]],d+1);changed+=r.changed;seen+=r.seen;}
     return {changed:changed,seen:seen};
   }
+  function shapeJspb(node,depth){
+    const d=depth||0;if(d>6)return '...';
+    if(node===null||node===undefined)return 'null';
+    if(typeof node==='string')return node.length<=40?JSON.stringify(node):'str#'+node.length;
+    if(typeof node==='number'||typeof node==='boolean')return String(node);
+    if(Array.isArray(node)){
+      if(node.length<=6)return '['+node.map(function(x){return shapeJspb(x,d+1);}).join(',')+']';
+      const items=[];
+      for(let i=0;i<node.length&&items.length<24;i++){
+        if(node[i]!==null&&node[i]!==undefined)items.push(i+':'+shapeJspb(node[i],d+1));
+      }
+      return '{#'+node.length+' '+items.join(',')+'}';
+    }
+    if(typeof node==='object'){
+      const ks=Object.keys(node).slice(0,12);
+      return '{'+ks.map(function(k){return k+':'+shapeJspb(node[k],d+1);}).join(',')+'}';
+    }
+    return typeof node;
+  }
   function patchTranslationJspbSetup(node,depth){
     const d=depth||0;if(d>6||!Array.isArray(node))return {changed:0,seen:0,voiceChanged:0,promptChanged:0};
     if(typeof node[0]==='string'&&node[0].toLowerCase().indexOf(TRANSLATE_MODEL)>=0){
@@ -212,7 +231,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
   function rewriteSetupBody(body){
     try{
       let params=null,asString=false;if(typeof body==='string'){params=new URLSearchParams(body);asString=true;}else if(body instanceof URLSearchParams){params=new URLSearchParams(body.toString());}else return body;
-      let anyChanged=false,modelRewrites=0,translationChanges=0,translationSeen=0,jspbVoiceChanges=0,jspbPromptChanges=0,screenChanges=0,screenSeen=0,touched=false;const updates=[];
+      let anyChanged=false,modelRewrites=0,translationChanges=0,translationSeen=0,jspbVoiceChanges=0,jspbPromptChanges=0,beforeShape='',screenChanges=0,screenSeen=0,touched=false;const updates=[];
       params.forEach(function(value,key){
         const keyText=String(key);if(keyText.indexOf('req')!==0||keyText.indexOf('___data__')<0)return;if(String(value).indexOf('audio/pcm')>=0)return;
         let next=String(value),changed=false;
@@ -228,6 +247,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
           touched=true;state.translationGuardRequests++;
           try{
             const parsed=JSON.parse(next);
+            if(!beforeShape)beforeShape=shapeJspb(parsed,0).slice(0,900);
             const result=patchTranslationTree(parsed,0);
             translationChanges+=result.changed;translationSeen+=result.seen;
             if(result.seen>0){
@@ -249,7 +269,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
       for(let i=0;i<updates.length;i++)params.set(updates[i][0],updates[i][1]);
       if(touched)state.modelGuardRequests++;if(modelRewrites>0){state.modelRewriteRequests++;state.modelRewriteCount+=modelRewrites;}if(translationChanges>0){state.targetLanguageRewriteRequests++;state.targetLanguageRewriteCount+=translationChanges;}
       if(state.screenDescription&&touched)diag('SCREEN_SETUP_GUARD',{targetModel:state.targetModel,modelVerified:state.modelVerified,screenSeen:screenSeen,screenChanges:screenChanges,promptChars:String(state.systemPrompt||'').length});
-      if(!state.screenDescription&&touched)diag('TRANSLATION_CONFIG_GUARD',{targetLanguageCode:state.targetLanguage,verified:state.targetLanguageVerified,configSeen:state.translationConfigSeen,rewriteCount:state.targetLanguageRewriteCount,strategy:state.lastLanguageStrategy,voiceName:state.voiceName,jspbVoiceChanges:jspbVoiceChanges,jspbPromptChanges:jspbPromptChanges,instructionApplied:state.instructionApplied,promptChars:String(state.systemPrompt||'').length});
+      if(!state.screenDescription&&touched)diag('TRANSLATION_CONFIG_GUARD',{targetLanguageCode:state.targetLanguage,verified:state.targetLanguageVerified,configSeen:state.translationConfigSeen,rewriteCount:state.targetLanguageRewriteCount,strategy:state.lastLanguageStrategy,voiceName:state.voiceName,jspbVoiceChanges:jspbVoiceChanges,jspbPromptChanges:jspbPromptChanges,instructionApplied:state.instructionApplied,promptChars:String(state.systemPrompt||'').length,beforeShape:beforeShape});
       if(touched||modelRewrites>0)diag('MODEL_REQUEST_GUARD',{targetModel:state.targetModel,verified:state.modelVerified,rewriteCount:state.modelRewriteCount,screenDescription:state.screenDescription});
       return anyChanged?(asString?params.toString():params):body;
     }catch(_){return body;}

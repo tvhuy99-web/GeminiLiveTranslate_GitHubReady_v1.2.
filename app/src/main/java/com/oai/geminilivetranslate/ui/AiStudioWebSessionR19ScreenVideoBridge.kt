@@ -189,12 +189,16 @@ object AiStudioWebSessionR19ScreenVideoBridge {
       const el=all[i];if(!visible(el))continue;
       const r=role(el),id=attr(el,'id'),cls=attr(el,'class'),testid=attr(el,'data-testid');
       const marker=(r+' '+id+' '+cls+' '+testid).toLowerCase();
-      const text=redact(el.textContent||attr(el,'aria-label')||'',900);if(!text||text.length<3)continue;
+      if(/\b(banner-and-app-container|app-container|sidenav|navigation)\b/.test(marker))continue;
+      const rawText=String(el.textContent||attr(el,'aria-label')||'').trim();
+      if(!rawText||rawText.length<3||rawText.length>420)continue;
+      const text=redact(rawText,420);if(!text||text.length<3)continue;
       const lower=text.toLowerCase();
+      if(lower.indexOf('skip to main content')>=0)continue;
       const errorWords=/\b(error|failed|failure|unavailable|unsupported|denied|blocked|permission|problem|could not|couldn't|cannot|can't|try again|something went wrong)\b|lỗi|thất bại|không thể|bị chặn|quyền/;
-      const errorContainer=r==='alert'||/error|snackbar|toast|alert|banner|notification/.test(marker);
+      const errorContainer=r==='alert'||/\b(error|snackbar|toast|alert|notification)\b|mat-mdc-snack-bar|mdc-snackbar|error-banner|alert-banner/.test(marker);
       if(errorContainer&&errorWords.test(lower)){
-        recordPageError('PAGE_ERROR_UI',text,{tag:tag(el),role:r||'none',id:safe(id,120),className:safe(cls,180),testId:safe(testid,160),rawChars:String(text).length});
+        recordPageError('PAGE_ERROR_UI',text,{tag:tag(el),role:r||'none',id:safe(id,120),className:safe(cls,180),testId:safe(testid,160),rawChars:rawText.length});
       }
     }
   }

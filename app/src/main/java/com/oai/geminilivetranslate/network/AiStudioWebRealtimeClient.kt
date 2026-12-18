@@ -294,10 +294,15 @@ internal class AiStudioWebRealtimeClient(
             webView = null
             if (current != null) {
                 runCatching { current.stopLoading() }
-                runCatching { current.onPause() }
                 runCatching { current.removeJavascriptInterface(DIAGNOSTIC_BRIDGE_NAME) }
                 runCatching { current.removeJavascriptInterface(NATIVE_TAP_BRIDGE_NAME) }
+                runCatching { current.webChromeClient = null }
+                runCatching { current.loadUrl("about:blank") }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    runCatching { current.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true) }
+                }
                 AiStudioDebugWebViewHost.retain(current, logger, "live-close-${if (setupDelivered.get()) "after-setup" else "before-setup"}")
+                main.postDelayed({ runCatching { current.onPause() } }, 150L)
             }
         }
         val stats = responseStats()

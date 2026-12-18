@@ -182,7 +182,7 @@ object AiStudioWebSessionR14DirectLiveEngine {
             }
             const hasSetup=txt.indexOf('models%2F')>=0||txt.indexOf('models/')>=0;
             const hasVideo=txt.indexOf('image%2Fjpeg')>=0||txt.indexOf('image/jpeg')>=0;
-            if(hasSetup&&(state.screenVoiceName||state.screenSystemPrompt)&&txt.indexOf('req0___data__=')>=0&&(!isBytes||encoder)){
+            if(hasSetup&&state.screenVoiceName&&txt.indexOf('req0___data__=')>=0&&(!isBytes||encoder)){
               try{
                 const parts=txt.split('&');
                 for(let j=0;j<parts.length;j++){
@@ -192,34 +192,21 @@ object AiStudioWebSessionR14DirectLiveEngine {
                     const decoded=decodeURIComponent(rawVal.replace(/\+/g,'%20'));
                     const arr=JSON.parse(decoded);
                     if(Array.isArray(arr)&&Array.isArray(arr[0])&&arr[0].length>=3&&typeof arr[0][0]==='string'&&arr[0][0].indexOf('models/')===0){
-                      let setupChanged=false;
-                      if(state.screenVoiceName){
-                        const prevVoice=String(arr[0][2]||'');
-                        const isLivePrebuilt=/^[A-Z][a-zA-Z]{1,31}$/.test(state.screenVoiceName);
-                        if(!isLivePrebuilt){
-                          emit('STREAM_VOICE_SKIPPED',{reason:'incompatible-regional-voice',requested:state.screenVoiceName,kept:prevVoice,model:arr[0][0]});
-                        }else if(prevVoice!==state.screenVoiceName){
-                          arr[0][2]=state.screenVoiceName;
-                          setupChanged=true;
-                          state.streamVoiceOverridden=true;
-                          emit('STREAM_VOICE_OVERRIDDEN',{from:prevVoice,to:state.screenVoiceName,model:arr[0][0]});
-                        }else{
-                          emit('STREAM_VOICE_OVERRIDDEN',{from:prevVoice,to:state.screenVoiceName,model:arr[0][0],unchanged:true});
-                        }
-                      }
-                      if(state.screenSystemPrompt){
-                        const prevPromptType=arr[0][1]==null?'null':(Array.isArray(arr[0][1])?'array':typeof arr[0][1]);
-                        arr[0][1]=state.screenSystemPrompt;
-                        setupChanged=true;
-                        state.streamSystemPromptSent=true;
-                        emit('STREAM_SYSTEM_PROMPT_SET',{model:arr[0][0],prevType:prevPromptType,promptChars:state.screenSystemPrompt.length});
-                      }
-                      if(setupChanged){
+                      const prevVoice=String(arr[0][2]||'');
+                      const isLivePrebuilt=/^[A-Z][a-zA-Z]{1,31}$/.test(state.screenVoiceName);
+                      if(!isLivePrebuilt){
+                        emit('STREAM_VOICE_SKIPPED',{reason:'incompatible-regional-voice',requested:state.screenVoiceName,kept:prevVoice,model:arr[0][0]});
+                      }else if(prevVoice!==state.screenVoiceName){
+                        arr[0][2]=state.screenVoiceName;
                         parts[j]='req0___data__='+encodeURIComponent(JSON.stringify(arr));
                         const rebuilt=parts.join('&');
                         outChunk=isBytes?encoder.encode(rebuilt):rebuilt;
                         txt=rebuilt;
                         bytes=isBytes?outChunk.byteLength:outChunk.length;
+                        state.streamVoiceOverridden=true;
+                        emit('STREAM_VOICE_OVERRIDDEN',{from:prevVoice,to:state.screenVoiceName,model:arr[0][0],bytesAfter:bytes});
+                      }else{
+                        emit('STREAM_VOICE_OVERRIDDEN',{from:prevVoice,to:state.screenVoiceName,model:arr[0][0],unchanged:true});
                       }
                     }
                     break;
@@ -227,7 +214,7 @@ object AiStudioWebSessionR14DirectLiveEngine {
                 }
               }catch(e){
                 state.screenHeartbeatProtocolErrors++;
-                emit('SCREEN_HEARTBEAT_PROTOCOL_ERROR',{count:state.screenHeartbeatProtocolErrors,name:String(e&&e.name||'Error'),message:String(e&&e.message||'').slice(0,240),via:'setup-override'});
+                emit('SCREEN_HEARTBEAT_PROTOCOL_ERROR',{count:state.screenHeartbeatProtocolErrors,name:String(e&&e.name||'Error'),message:String(e&&e.message||'').slice(0,240),via:'voice-override'});
               }
             }
             if(state.interactionStreamChunksLogged<4||hasSetup||(hasVideo&&state.interactionStreamChunksLogged<7)){
@@ -505,7 +492,7 @@ object AiStudioWebSessionR14DirectLiveEngine {
     state.screenHeartbeatEnabled=enabled===true;
     state.screenHeartbeatText=state.screenHeartbeatEnabled?String(text||'').trim().slice(0,4000):'';
     state.screenVoiceName=String(voiceName||'').trim().slice(0,64);
-    state.screenSystemPrompt=String(systemPrompt||'').trim().slice(0,12000);
+    state.screenSystemPrompt=state.screenHeartbeatEnabled?String(systemPrompt||'').trim().slice(0,12000):'';
     state.streamSystemPromptSent=false;
     state.streamVoiceOverridden=false;
     state.screenSetupComplete=false;

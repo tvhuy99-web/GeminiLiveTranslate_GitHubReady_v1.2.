@@ -1143,7 +1143,10 @@ internal class AiStudioWebRealtimeClient(
                     kind == "R17_SCREEN_SETUP_GUARD" ||
                     kind == "R17_SYSTEM_INSTRUCTION_APPLIED" ||
                     kind == "R17_SYSTEM_INSTRUCTION_OPEN" ||
-                    kind == "R17_SYSTEM_INSTRUCTION_SKIPPED" ->
+                    kind == "R17_SYSTEM_INSTRUCTION_SKIPPED" ||
+                    kind == "R17_VOICE_UI_APPLIED" ||
+                    kind == "R17_VOICE_UI_OPEN" ||
+                    kind == "R17_VOICE_UI_SKIPPED" ->
                     logger.log(2, "AiStudioBootstrap", "JS_$kind ${safe(text, 2800)}")
                 kind.startsWith("R17_") -> logger.log(3, "AiStudioBootstrap", "JS_$kind ${safe(text, 2800)}")
                 kind.startsWith("R183_") -> logger.log(if (kind.contains("ERROR")) 1 else 2, "AiStudioLanguage", "JS_$kind ${safe(text, 2800)}")
@@ -1177,6 +1180,7 @@ internal class AiStudioWebRealtimeClient(
                     kind == "R14_INTERACTION_TEXT_CHUNK" ||
                     kind == "R14_STREAM_VOICE_OVERRIDDEN" ||
                     kind == "R14_STREAM_VOICE_SKIPPED" ||
+                    kind == "R14_STREAM_VOICE_VERIFIED" ||
                     kind == "R14_STREAM_HEARTBEAT_INJECTED" ||
                     kind == "R14_STREAM_FETCH_STATUS" ||
                     kind == "R14_STREAM_VIDEO_REPLACED" ||

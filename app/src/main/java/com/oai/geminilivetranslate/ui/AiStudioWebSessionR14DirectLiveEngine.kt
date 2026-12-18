@@ -195,22 +195,12 @@ object AiStudioWebSessionR14DirectLiveEngine {
                       state.streamSystemPromptSent=true;
                       emit('STREAM_SYSTEM_PROMPT_VERIFIED',{model:String(arr[0][0]||''),chars:arr[0][1].length});
                     }
-                    if(state.screenVoiceName&&Array.isArray(arr)&&Array.isArray(arr[0])&&arr[0].length>=3&&typeof arr[0][0]==='string'&&arr[0][0].indexOf('models/')===0){
-                      const prevVoice=String(arr[0][2]||'');
-                      const isLivePrebuilt=/^[A-Z][a-zA-Z]{1,31}$/.test(state.screenVoiceName);
-                      if(!isLivePrebuilt){
-                        emit('STREAM_VOICE_SKIPPED',{reason:'incompatible-regional-voice',requested:state.screenVoiceName,kept:prevVoice,model:arr[0][0]});
-                      }else if(prevVoice!==state.screenVoiceName){
-                        arr[0][2]=state.screenVoiceName;
-                        parts[j]='req0___data__='+encodeURIComponent(JSON.stringify(arr));
-                        const rebuilt=parts.join('&');
-                        outChunk=isBytes?encoder.encode(rebuilt):rebuilt;
-                        txt=rebuilt;
-                        bytes=isBytes?outChunk.byteLength:outChunk.length;
-                        state.streamVoiceOverridden=true;
-                        emit('STREAM_VOICE_OVERRIDDEN',{from:prevVoice,to:state.screenVoiceName,model:arr[0][0],bytesAfter:bytes});
-                      }else{
-                        emit('STREAM_VOICE_OVERRIDDEN',{from:prevVoice,to:state.screenVoiceName,model:arr[0][0],unchanged:true});
+                    if(Array.isArray(arr)&&Array.isArray(arr[0])&&arr[0].length>=3&&typeof arr[0][0]==='string'&&arr[0][0].indexOf('models/')===0){
+                      const actualVoice=String(arr[0][2]||'');
+                      if(state.screenVoiceName){
+                        const matched=actualVoice.toLowerCase()===state.screenVoiceName.toLowerCase();
+                        state.streamVoiceOverridden=matched;
+                        emit('STREAM_VOICE_VERIFIED',{requested:state.screenVoiceName,actual:actualVoice,matched:matched,model:arr[0][0]});
                       }
                     }
                     break;

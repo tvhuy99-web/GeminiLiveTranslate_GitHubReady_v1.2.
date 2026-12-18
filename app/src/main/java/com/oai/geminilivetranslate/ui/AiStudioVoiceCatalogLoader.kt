@@ -175,9 +175,10 @@ internal class AiStudioVoiceCatalogLoader(
                 stableHits = 0
             }
             if (openedVoice) scansAfterVoiceOpen++
+            val enoughDom = domHits >= 5 && stableHits >= 1
             val enoughLarge = voices.size >= 100 && stableHits >= 1
             val enoughAfterOpen = scansAfterVoiceOpen >= 3 && voices.size >= 5 && stableHits >= 1
-            if (enoughLarge || enoughAfterOpen) {
+            if (enoughDom || enoughLarge || enoughAfterOpen) {
                 finish(voices, "", netHits, domHits)
             } else if (attempt < MAX_SCANS - 1) {
                 main.postDelayed({ scanCatalog(attempt + 1) }, 1_100L)
@@ -316,8 +317,9 @@ internal class AiStudioVoiceCatalogLoader(
   const GENDER_RX=/^(male|female|neutral|masculine|feminine|man|woman)$/i;
   const SINGLE_VOICE_RX=/^[A-Z][a-zA-Z0-9_-]{1,40}$/;
 
-  const voicesMap=new Map();
-  let netHits=0,domHits=0,openedSettings=false,openedVoice=false;
+  const netVoicesMap=new Map();
+  const domVoicesMap=new Map();
+  let netHits=0,domHits=0,openedSettings=false,openedVoice=false,voiceLibrarySeen=false;
 
   function cleanText(v,n){return String(v||'').replace(/\s+/g,' ').trim().slice(0,n||140);}
   function inferLang(id,lang){
@@ -332,14 +334,15 @@ internal class AiStudioVoiceCatalogLoader(
     if(/^(true|false|null|none|default|auto|voice|voices|audio|speech|model|models|english|vietnamese)$/i.test(cleanId))return;
     if(/\s{2,}/.test(cleanId)||/[{}[\]<>\/\\]/.test(cleanId))return;
     const key=cleanId.toLowerCase();
-    const existing=voicesMap.get(key);
+    const targetMap=fromNet?netVoicesMap:domVoicesMap;
+    const existing=targetMap.get(key);
     const disp=cleanText(displayName,80)||cleanId;
     const lang=inferLang(cleanId,languageCode);
     const gen=cleanText(gender,32);
     const acc=cleanText(accent,48);
     const desc=cleanText(description,120);
     if(!existing){
-      voicesMap.set(key,{id:cleanId,displayName:disp,languageCode:lang,gender:gen,accent:acc,description:desc});
+      targetMap.set(key,{id:cleanId,displayName:disp,languageCode:lang,gender:gen,accent:acc,description:desc});
       if(fromNet)netHits++;else domHits++;
     }else{
       if(!existing.languageCode&&lang)existing.languageCode=lang;
@@ -524,44 +527,75 @@ internal class AiStudioVoiceCatalogLoader(
     return all;
   }
 
-  function scan(){
-    const all=collectNodes();
-    const domCandidates=[];
-    for(let i=0;i<all.length;i++){
-      const el=all[i];
-      if(!isVisible(el))continue;
-      const t=tag(el),r=role(el);
-      if(!(t==='MAT-OPTION'||t==='OPTION'||r==='option'||r==='menuitem'))continue;
-      const am=ancMeta(el);
-      if(!/cdk-overlay|listbox|mat-mdc-select-panel|mat-select-panel|voice|menu/.test(am)&&t!=='MAT-OPTION'&&t!=='OPTION')continue;
-      const raw=cleanText(el.textContent||attr(el,'aria-label')||'',120);
-      if(!raw||raw.length>90)continue;
-      const firstToken=raw.split(/[\s(•,|—–-]+/)[0]||'';
-      if(KNOWN.has(firstToken.toLowerCase())||REGIONAL_RX.test(raw.split(/\s+/)[0]||'')){
-        domCandidates.push(raw);
-      }else if(openedVoice&&SINGLE_VOICE_RX.test(firstToken)&&!/^(gemini|english|vietnamese|japanese|korean|chinese|french|german|spanish|none|default|auto|low|medium|high)$/i.test(firstToken)){
-        domCandidates.push(raw);
+  function scanVoiceLibraryCards(){
+    try{
+      const lib=document.querySelector('ms-voice-library, .voice-library-panel-content');
+      if(lib&&isVisible(lib))voiceLibrarySeen=true;
+      const cards=document.querySelectorAll('.voice-card[data-voice-name], ms-voice-library .voice-card');
+      for(let i=0;i<cards.length;i++){
+        const card=cards[i];
+        if(!isVisible(card))continue;
+        const nameEl=card.querySelector('.voice-name');
+        const subEl=card.querySelector('.voice-subtitle');
+        const name=cleanText(attr(card,'data-voice-name')||(nameEl?nameEl.textContent:''),64);
+        const sub=subEl?cleanText(subEl.textContent,120):'';
+        if(name)addVoice(name,name,'','','',sub,false);
       }
-    }
-    if(domCandidates.length>=2){
-      for(let i=0;i<domCandidates.length;i++){
-        const raw=domCandidates[i];
-        const parts=raw.split(/\s+[•—–-]\s+|\s*\(/);
-        const mainName=cleanText(parts[0]||raw,64);
-        const extra=parts.length>1?cleanText(parts.slice(1).join(' ').replace(/\)$/,''),100):'';
-        addVoice(mainName,mainName,'','','',extra,false);
+      const curNameEl=document.querySelector('.current-voice-name');
+      if(curNameEl&&isVisible(curNameEl)){
+        const curName=cleanText(curNameEl.textContent,64);
+        if(curName)addVoice(curName,curName,'','','','',false);
+      }
+    }catch(_){}
+  }
+
+  function scan(){
+    scanVoiceLibraryCards();
+    const all=collectNodes();
+    if(domVoicesMap.size<2){
+      const domCandidates=[];
+      for(let i=0;i<all.length;i++){
+        const el=all[i];
+        if(!isVisible(el))continue;
+        const t=tag(el),r=role(el);
+        if(!(t==='MAT-OPTION'||t==='OPTION'||r==='option'||r==='menuitem'))continue;
+        const am=ancMeta(el);
+        if(!/cdk-overlay|listbox|mat-mdc-select-panel|mat-select-panel|voice|menu/.test(am)&&t!=='MAT-OPTION'&&t!=='OPTION')continue;
+        const raw=cleanText(el.textContent||attr(el,'aria-label')||'',120);
+        if(!raw||raw.length>90)continue;
+        const firstToken=raw.split(/[\s(•,|—–-]+/)[0]||'';
+        if(KNOWN.has(firstToken.toLowerCase())||REGIONAL_RX.test(raw.split(/\s+/)[0]||'')){
+          domCandidates.push(raw);
+        }else if(openedVoice&&SINGLE_VOICE_RX.test(firstToken)&&!/^(gemini|english|vietnamese|japanese|korean|chinese|french|german|spanish|none|default|auto|low|medium|high)$/i.test(firstToken)){
+          domCandidates.push(raw);
+        }
+      }
+      if(domCandidates.length>=2){
+        for(let i=0;i<domCandidates.length;i++){
+          const raw=domCandidates[i];
+          const parts=raw.split(/\s+[•—–-]\s+|\s*\(/);
+          const mainName=cleanText(parts[0]||raw,64);
+          const extra=parts.length>1?cleanText(parts.slice(1).join(' ').replace(/\)$/,''),100):'';
+          addVoice(mainName,mainName,'','','',extra,false);
+        }
       }
     }
     if(!openedVoice){
       let voiceCtrl=null;
-      for(let i=0;i<all.length;i++){
-        const el=all[i];if(!isVisible(el))continue;
-        const t=tag(el),r=role(el),hp=attr(el,'aria-haspopup').toLowerCase();
-        if(!(t==='SELECT'||t==='MAT-SELECT'||r==='combobox'||r==='listbox'||hp==='listbox'||hp==='menu'||t==='BUTTON'))continue;
-        const l=label(el),am=ancMeta(el);
-        if(/gemini-|\bmodel\b|temperature|media.?resolution|thinking|safety|language|camera|microphone|\bmic\b|share.?screen|\bstart\b|\bstop\b|play.?current.?voice|play.?voice|voice.?sample|play_arrow|preview|listen/.test(l))continue;
-        const hasV=/voice_selection|\bvoice\b/.test(l)||/\bvoice\b|ms-voice|voice-select|voice-picker/.test(am)||/\b(fola|puck|charon|kore|fenrir|aoede|leda|orus|zephyr)\b/.test(l);
-        if(hasV&&(t!=='BUTTON'||/voice_selection|\bvoice\b/.test(l)||/\bvoice\b/.test(am)||!!hp)){voiceCtrl=el;if(/voice_selection/.test(l))break;}
+      try{
+        const trig=document.querySelector('button[data-test-id="voice-library-trigger"], button.voice-library-card');
+        if(trig&&isVisible(trig))voiceCtrl=trig;
+      }catch(_){}
+      if(!voiceCtrl){
+        for(let i=0;i<all.length;i++){
+          const el=all[i];if(!isVisible(el))continue;
+          const t=tag(el),r=role(el),hp=attr(el,'aria-haspopup').toLowerCase();
+          if(!(t==='SELECT'||t==='MAT-SELECT'||r==='combobox'||r==='listbox'||hp==='listbox'||hp==='menu'||t==='BUTTON'))continue;
+          const l=label(el),am=ancMeta(el);
+          if(/gemini-|\bmodel\b|temperature|media.?resolution|thinking|safety|language|camera|microphone|\bmic\b|share.?screen|\bstart\b|\bstop\b|play.?current.?voice|play.?voice|voice.?sample|play_arrow|preview|listen/.test(l))continue;
+          const hasV=/voice_selection|\bvoice\b/.test(l)||/\bvoice\b|ms-voice|voice-select|voice-picker/.test(am)||/\b(fola|puck|charon|kore|fenrir|aoede|leda|orus|zephyr)\b/.test(l);
+          if(hasV&&(t!=='BUTTON'||/voice_selection|\bvoice\b/.test(l)||/\bvoice\b/.test(am)||!!hp)){voiceCtrl=el;if(/voice_selection/.test(l))break;}
+        }
       }
       if(voiceCtrl){
         openedVoice=true;
@@ -581,7 +615,9 @@ internal class AiStudioVoiceCatalogLoader(
       }
     }
     const list=[];
-    voicesMap.forEach(function(v){list.push(v);});
+    const primaryMap=(domVoicesMap.size>=2||voiceLibrarySeen)?domVoicesMap:netVoicesMap;
+    primaryMap.forEach(function(v){list.push(v);});
+    list.sort(function(a,b){return a.displayName.localeCompare(b.displayName);});
     return {ok:true,count:list.length,netHits:netHits,domHits:domHits,openedSettings:openedSettings,openedVoice:openedVoice,voices:list};
   }
 

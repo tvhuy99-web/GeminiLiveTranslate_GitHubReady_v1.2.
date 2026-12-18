@@ -110,7 +110,7 @@ internal class AiStudioSubtitleTranslationClient(
                     override fun onLog(name: String, detail: String) {
                         val level = when {
                             name.startsWith("R23_") || name.startsWith("R22_") || name.startsWith("R19_") ||
-                                name.startsWith("R36_") || name == "R12_TERMINAL_RESULT" ||
+                                name.startsWith("R40_") || name.startsWith("R36_") || name == "R12_TERMINAL_RESULT" ||
                                 name == "R12_NATIVE_SUBMIT_ACK" || name == "R12_NATIVE_SUBMIT_RETRY" -> 2
                             name.contains("ERROR") || name.contains("TIMEOUT") -> 1
                             else -> 3
@@ -121,7 +121,7 @@ internal class AiStudioSubtitleTranslationClient(
             )
             holder.set(created)
             executor = created
-            created.start()
+            created.startNewChat(model)
         }
         if (!ready.await(45, TimeUnit.SECONDS)) error("AI Studio chưa sẵn sàng sau 45 giây")
         throwIfCancelled()

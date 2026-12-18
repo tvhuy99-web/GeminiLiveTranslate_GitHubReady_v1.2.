@@ -29,16 +29,16 @@
             android:text="Chọn bộ đọc" />
 
         <FrameLayout
+            android:id="@+id/videoContainer"
             android:layout_width="match_parent"
             android:layout_height="220dp">
 
-            <VideoView
+            <SurfaceView
                 android:id="@+id/videoView"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:layout_gravity="center"
-                android:contentDescription="Video"
-                android:keepScreenOn="true" />
+                android:importantForAccessibility="no" />
 
             <com.oai.geminilivetranslate.ui.CaptionView
                 android:id="@+id/captionView"
@@ -125,17 +125,28 @@
             android:id="@+id/fileSpeedSeekBar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:contentDescription="Tốc độ phát: 1.0 lần"
-            android:max="20"
+            android:clickable="true"
+            android:contentDescription="Tốc độ phát: 1.0 lần, nhấn đúp để nhập số"
+            android:max="25"
             android:minHeight="48dp"
-            android:progress="0" />
+            android:progress="5" />
+
+        <TextView
+            android:id="@+id/timeText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:importantForAccessibility="no"
+            android:paddingTop="4dp"
+            android:text="Thời gian: 00:00 / 00:00"
+            android:textSize="15sp" />
 
         <SeekBar
             android:id="@+id/progressSeekBar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:contentDescription="Vị trí đang phát: 0%"
-            android:max="100"
+            android:clickable="true"
+            android:contentDescription="Vị trí đang phát: 00:00 trên 00:00, nhấn đúp để nhập số"
+            android:max="1000"
             android:minHeight="48dp" />
 
         <TextView
@@ -150,7 +161,8 @@
             android:id="@+id/originalVolumeSeekBar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:contentDescription="Âm lượng âm thanh gốc: 50%"
+            android:clickable="true"
+            android:contentDescription="Âm lượng âm thanh gốc: 50%, nhấn đúp để nhập số"
             android:max="100"
             android:minHeight="48dp"
             android:progress="50" />
@@ -167,7 +179,8 @@
             android:id="@+id/ttsVolumeSeekBar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:contentDescription="Âm lượng giọng đọc phụ đề: 100%"
+            android:clickable="true"
+            android:contentDescription="Âm lượng giọng đọc phụ đề: 100%, nhấn đúp để nhập số"
             android:max="100"
             android:minHeight="48dp"
             android:progress="100" />
@@ -182,9 +195,7 @@
         <ScrollView
             android:id="@+id/subtitleScroll"
             android:layout_width="match_parent"
-            android:layout_height="200dp"
-            android:contentDescription="Phụ đề"
-            android:focusable="true">
+            android:layout_height="200dp">
 
             <TextView
                 android:id="@+id/subtitleText"

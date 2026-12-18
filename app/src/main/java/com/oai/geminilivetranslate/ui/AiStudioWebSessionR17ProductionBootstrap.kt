@@ -157,7 +157,8 @@ object AiStudioWebSessionR17ProductionBootstrap {
       const hasMatClose=el.hasAttribute&&el.hasAttribute('mat-dialog-close');
       const isConfirm=/\b(apply|save|done|confirm|select|ok)\b/.test(l)&&!/voice_selection/.test(l);
       let sc=0;
-      if((inCdk||inPanel)&&isConfirm)sc=170;
+      if(attr(el,'aria-label').toLowerCase()==='close panel')sc=180;
+      else if((inCdk||inPanel)&&isConfirm)sc=170;
       else if(hasMatClose)sc=130;
       else if(inCdk&&/\b(close|dismiss|back|arrow_back)\b/.test(l))sc=120;
       else if(inPanel&&/\b(close|dismiss|back|arrow_back)\b/.test(l))sc=100;
@@ -251,7 +252,54 @@ object AiStudioWebSessionR17ProductionBootstrap {
     const clean=String(v||'').trim().toLowerCase().replace(/[^a-z0-9_ -]/g,'').replace(/[.*+?^()|[\]\\]/g,'\\$&');
     return new RegExp('(?:^|[^a-z0-9_-])'+clean+'(?:$|[^a-z0-9_-])');
   }
+  function findVoiceLibraryTrigger(){
+    try{
+      const el=document.querySelector('button[data-test-id="voice-library-trigger"], button.voice-library-card');
+      if(el&&isVisibleEl(el)&&!el.disabled&&attr(el,'aria-disabled')!=='true'){
+        const nameEl=el.querySelector('.voice-name');
+        const curName=safeText(nameEl?nameEl.textContent:el.textContent,80).replace(/voice_selection/i,'').trim();
+        return {el:el,currentName:curName};
+      }
+    }catch(_){}
+    return null;
+  }
+  function isVoiceLibraryOpen(){
+    try{
+      const el=document.querySelector('ms-voice-library, .voice-library-panel-content');
+      return !!(el&&isVisibleEl(el));
+    }catch(_){return false;}
+  }
+  function getVoiceLibraryCurrentName(){
+    try{
+      const el=document.querySelector('ms-voice-library .current-voice-name, .voice-library-panel-content .current-voice-name');
+      if(el&&isVisibleEl(el))return safeText(el.textContent,80).trim();
+    }catch(_){}
+    return '';
+  }
+  function findVoiceLibraryCardButton(voice){
+    const target=String(voice||'').trim().toLowerCase();
+    if(!target)return null;
+    try{
+      const cards=document.querySelectorAll('.voice-card[data-voice-name], ms-voice-library .voice-card');
+      for(let i=0;i<cards.length;i++){
+        const card=cards[i];
+        if(!isVisibleEl(card))continue;
+        const nameAttr=safeText(attr(card,'data-voice-name'),80).toLowerCase();
+        const nameEl=card.querySelector('.voice-name');
+        const nameTxt=safeText(nameEl?nameEl.textContent:'',80).toLowerCase();
+        if(nameAttr===target||nameTxt===target){
+          const btn=card.querySelector('button.voice-card-content');
+          if(btn&&isVisibleEl(btn)&&!btn.disabled)return {el:btn,label:nameAttr||nameTxt};
+        }
+      }
+    }catch(_){}
+    return null;
+  }
   function findVoiceSearchInput(snapshot){
+    try{
+      const direct=document.querySelector('ms-input-field.voice-search-input input, input[aria-label="Search voices"]');
+      if(direct&&isVisibleEl(direct)&&!direct.disabled&&!direct.readOnly)return direct;
+    }catch(_){}
     const pool=snapshot.all||snapshot.interactive;
     for(let i=0;i<pool.length;i++){
       const el=pool[i];
@@ -265,18 +313,6 @@ object AiStudioWebSessionR17ProductionBootstrap {
     }
     return null;
   }
-  function clickableVoiceRow(el){
-    let cur=el;
-    for(let i=0;i<4&&cur&&cur!==document.body;i++,cur=cur.parentElement){
-      const t=tag(cur),r=role(cur);
-      if(t==='MAT-OPTION'||t==='OPTION'||t==='MAT-LIST-OPTION'||t==='MAT-LIST-ITEM'||t==='LI'||t==='BUTTON'||r==='option'||r==='menuitem'||r==='radio'||r==='listitem'||r==='button')return cur;
-      try{
-        const rect=cur.getBoundingClientRect();
-        if(rect.height>0&&rect.height<=140&&(cur.hasAttribute('tabindex')||window.getComputedStyle(cur).cursor==='pointer'))return cur;
-      }catch(_){}
-    }
-    return el;
-  }
   function isInsideSelectTrigger(el){
     try{
       if(el.closest&&el.closest('mat-select,select,[role="combobox"],.mat-mdc-select-trigger,.select-tooltip-wrapper'))return true;
@@ -289,27 +325,6 @@ object AiStudioWebSessionR17ProductionBootstrap {
     const lowerVoice=String(voice||'').trim().toLowerCase();
     let best=null;
     const pool=snapshot.all||snapshot.interactive;
-    if(state.voiceDropdownOpened){
-      for(let i=0;i<pool.length;i++){
-        const btn=pool[i];
-        if(tag(btn)!=='BUTTON'||!isVisibleEl(btn))continue;
-        const bl=label(btn);
-        if(!/play.?voice.?sample/.test(bl)||/play.?current.?voice/.test(bl))continue;
-        let row=btn.parentElement;
-        for(let d=0;d<4&&row&&row!==document.body;d++,row=row.parentElement){
-          if(isInsideSelectTrigger(row))break;
-          let rh=0;try{rh=row.getBoundingClientRect().height||0;}catch(_){}
-          if(rh<=0||rh>170)continue;
-          const rawTxt=safeText(row.textContent||'',180).toLowerCase();
-          const txt=rawTxt.replace(/play_arrow|play voice sample|play current voice sample/g,'').replace(/\s+/g,' ').trim();
-          if(!txt||txt.length>140||!rx.test(txt))continue;
-          const sc=260+(txt===lowerVoice?40:0)+(rh<=100?20:0);
-          if(!best||sc>best.score)best={el:row,score:sc,label:txt.slice(0,80)};
-          break;
-        }
-      }
-      if(best)return best;
-    }
     for(let i=0;i<pool.length;i++){
       const el=pool[i];
       if(!isVisibleEl(el))continue;
@@ -317,29 +332,14 @@ object AiStudioWebSessionR17ProductionBootstrap {
       if(t==='INPUT'||t==='TEXTAREA'||t==='SELECT'||t==='MAT-SELECT'||r==='combobox')continue;
       if(isInsideSelectTrigger(el))continue;
       if(el.disabled||attr(el,'aria-disabled')==='true')continue;
-      const rawLabel=label(el);
-      if(/voice_selection|play.?current.?voice|play.?voice.?sample|play_arrow/.test(rawLabel)&&t==='BUTTON')continue;
-      const isStd=t==='MAT-OPTION'||t==='OPTION'||t==='MAT-LIST-OPTION'||t==='MAT-LIST-ITEM'||r==='option'||r==='menuitem'||r==='radio'||r==='listitem'||t==='LI';
-      const isCustom=state.voiceDropdownOpened&&(t==='BUTTON'||t==='DIV'||t==='SPAN'||t==='P'||t==='A');
-      if(!isStd&&!isCustom)continue;
-      const am=ancestorMeta(el);
-      const inMenu=/cdk-overlay|listbox|mat-mdc-select-panel|mat-select-panel|dropdown|menu|voice|dialog|drawer|panel|sheet/.test(am)||isStd;
-      if(!inMenu)continue;
+      const isStd=t==='MAT-OPTION'||t==='OPTION'||t==='MAT-LIST-OPTION'||t==='MAT-LIST-ITEM'||r==='option'||r==='menuitem'||r==='radio';
+      if(!isStd)continue;
       const rawTxt=safeText(el.textContent||attr(el,'aria-label')||'',140).toLowerCase();
-      const txt=rawTxt.replace(/play_arrow|play current voice sample|play voice sample/g,'').replace(/\s+/g,' ').trim();
-      if(!txt||txt.length>110||!rx.test(txt))continue;
-      if(/voice_selection/.test(txt))continue;
-      let rectH=0;try{rectH=el.getBoundingClientRect().height||0;}catch(_){}
-      if(rectH>160)continue;
-      const target=isStd?el:clickableVoiceRow(el);
-      if(!target||tag(target)==='MAT-SELECT'||role(target)==='combobox'||isInsideSelectTrigger(target))continue;
-      if(/voice_selection|play.?current.?voice|play.?voice.?sample/.test(label(target))&&tag(target)==='BUTTON')continue;
-      let sc=isStd?130:70;
+      if(!rawTxt||rawTxt.length>110||!rx.test(rawTxt))continue;
+      let sc=130;
       if(t==='MAT-OPTION'||r==='option'||t==='MAT-LIST-OPTION')sc+=50;
-      if(txt===lowerVoice)sc+=45;
-      if(txt.length<=40)sc+=20;
-      if(rectH>0&&rectH<=90)sc+=15;
-      if(!best||sc>best.score)best={el:target,score:sc,label:txt.slice(0,80)};
+      if(rawTxt===lowerVoice)sc+=45;
+      if(!best||sc>best.score)best={el:el,score:sc,label:rawTxt.slice(0,80)};
     }
     return best;
   }
@@ -393,7 +393,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
   function tryApplyVoiceSelection(snapshot,hasStartControl){
     if(!state.screenDescription||!state.voiceName||state.startAttempts>0)return false;
     if(state.voiceSkipped){
-      if((state.instructionUiOpened||state.voiceUiOpened)&&!state.instructionCloseAttempted){
+      if((state.instructionUiOpened||state.voiceUiOpened||isVoiceLibraryOpen())&&!state.instructionCloseAttempted){
         closeInstructionOverlay(snapshot);
         state.lastBlocker='closing-voice-settings';
         return true;
@@ -401,7 +401,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
       return false;
     }
     if(state.voiceApplied){
-      if((state.instructionUiOpened||state.voiceUiOpened)&&!state.instructionCloseAttempted){
+      if((state.instructionUiOpened||state.voiceUiOpened||isVoiceLibraryOpen())&&!state.instructionCloseAttempted){
         closeInstructionOverlay(snapshot);
         state.lastBlocker='closing-voice-settings';
         return true;
@@ -412,55 +412,93 @@ object AiStudioWebSessionR17ProductionBootstrap {
       }
       return false;
     }
-    if(!hasStartControl&&!state.instructionUiOpened&&!state.voiceUiOpened)return false;
-    const opt=findVoiceOption(snapshot,state.voiceName);
-    if(opt&&opt.el){
-      let clickTarget=opt.el;
-      try{
-        const innerRadio=clickTarget.querySelector&&clickTarget.querySelector('input[type="radio"],[role="radio"],mat-radio-button');
-        if(innerRadio&&isVisibleEl(innerRadio))clickTarget=innerRadio;
-      }catch(_){}
-      try{
-        const w=clickTarget.ownerDocument&&clickTarget.ownerDocument.defaultView?clickTarget.ownerDocument.defaultView:window;
-        clickTarget.dispatchEvent(new w.MouseEvent('mousedown',{bubbles:true,cancelable:true,view:w}));
-        clickTarget.dispatchEvent(new w.MouseEvent('mouseup',{bubbles:true,cancelable:true,view:w}));
-      }catch(_){}
-      if(clickElement(clickTarget,'select-voice-option')){
+    if(!hasStartControl&&!state.instructionUiOpened&&!state.voiceUiOpened&&!isVoiceLibraryOpen())return false;
+
+    const targetLower=String(state.voiceName||'').trim().toLowerCase();
+    const libOpen=isVoiceLibraryOpen();
+    if(libOpen){
+      const curName=getVoiceLibraryCurrentName().toLowerCase();
+      if(curName&&curName===targetLower){
         state.voiceApplied=true;
         state.voiceAppliedAt=Date.now();
-        const ovBtns=[];
-        for(let i=0;i<snapshot.interactive.length&&ovBtns.length<8;i++){
-          const b=snapshot.interactive[i];
-          if((tag(b)==='BUTTON'||role(b)==='button')&&isVisibleEl(b)){
-            const bl=label(b);
-            if(bl&&!/play.?voice|play.?current.?voice|play_arrow/.test(bl))ovBtns.push(bl.slice(0,40));
-          }
+        diag('VOICE_UI_APPLIED',{voice:state.voiceName,via:'voice-library-current',label:curName,attempts:state.voiceAttempts});
+        closeInstructionOverlay(snapshot);
+        state.lastBlocker='settling-voice-selection';
+        return true;
+      }
+      const cardBtn=findVoiceLibraryCardButton(state.voiceName);
+      if(cardBtn&&cardBtn.el){
+        if(clickElement(cardBtn.el,'select-voice-card')){
+          state.voiceApplied=true;
+          state.voiceAppliedAt=Date.now();
+          diag('VOICE_UI_APPLIED',{voice:state.voiceName,via:'voice-card-content',label:cardBtn.label,tag:tag(cardBtn.el),cls:attr(cardBtn.el,'class').slice(0,80),attempts:state.voiceAttempts});
+          state.lastBlocker='settling-voice-selection';
+          return true;
         }
-        diag('VOICE_UI_APPLIED',{voice:state.voiceName,via:'option-click',label:opt.label,tag:tag(clickTarget),role:role(clickTarget),cls:attr(clickTarget,'class').slice(0,80),overlayButtons:ovBtns,attempts:state.voiceAttempts});
+      }
+      if(!state.voiceSearchFilled){
+        const searchEl=findVoiceSearchInput(snapshot);
+        if(searchEl){
+          try{
+            const desc=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value');
+            try{searchEl.focus();}catch(_){}
+            if(desc&&typeof desc.set==='function')desc.set.call(searchEl,state.voiceName);
+            else searchEl.value=state.voiceName;
+            searchEl.dispatchEvent(new Event('input',{bubbles:true,cancelable:true}));
+            searchEl.dispatchEvent(new Event('change',{bubbles:true,cancelable:true}));
+            state.voiceSearchFilled=true;
+            diag('VOICE_UI_SEARCH',{voice:state.voiceName});
+            state.lastBlocker='searching-voice-option';
+            return true;
+          }catch(_){}
+        }
+      }
+      state.voiceAttempts++;
+      if(state.voiceAttempts>=8){
+        state.voiceSkipped=true;
+        diag('VOICE_UI_SKIPPED',{attempts:state.voiceAttempts,uiOpened:true,dropdownOpened:true,reason:'voice-card-not-found',requested:state.voiceName});
+        closeInstructionOverlay(snapshot);
+        return true;
+      }
+      state.lastBlocker='waiting-voice-card';
+      return true;
+    }
+
+    const trigger=findVoiceLibraryTrigger();
+    if(trigger&&trigger.el){
+      if(trigger.currentName&&trigger.currentName.toLowerCase()===targetLower){
+        state.voiceApplied=true;
+        state.voiceAppliedAt=Date.now();
+        diag('VOICE_UI_APPLIED',{voice:state.voiceName,via:'voice-library-already-selected',label:trigger.currentName,attempts:state.voiceAttempts});
+        if((state.instructionUiOpened||state.voiceUiOpened)&&!state.instructionCloseAttempted){closeInstructionOverlay(snapshot);}
+        state.lastBlocker='settling-voice-selection';
+        return true;
+      }
+      state.voiceAttempts++;
+      if(state.voiceAttempts<=6){
+        if(clickElement(trigger.el,'open-voice-library')){
+          state.voiceDropdownOpened=true;
+          state.voiceUiOpened=true;
+          diag('VOICE_UI_OPEN',{attempt:state.voiceAttempts,via:'voice-library-trigger',label:trigger.currentName});
+        }
+        state.lastBlocker='opening-voice-library';
+        return true;
+      }
+    }
+
+    const opt=findVoiceOption(snapshot,state.voiceName);
+    if(opt&&opt.el){
+      if(clickElement(opt.el,'select-voice-option')){
+        state.voiceApplied=true;
+        state.voiceAppliedAt=Date.now();
+        diag('VOICE_UI_APPLIED',{voice:state.voiceName,via:'option-click',label:opt.label,tag:tag(opt.el),role:role(opt.el),attempts:state.voiceAttempts});
         state.lastBlocker='settling-voice-selection';
         return true;
       }
     }
-    if(state.voiceDropdownOpened&&!state.voiceSearchFilled){
-      const searchEl=findVoiceSearchInput(snapshot);
-      if(searchEl){
-        try{
-          const desc=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value');
-          try{searchEl.focus();}catch(_){}
-          if(desc&&typeof desc.set==='function')desc.set.call(searchEl,state.voiceName);
-          else searchEl.value=state.voiceName;
-          searchEl.dispatchEvent(new Event('input',{bubbles:true,cancelable:true}));
-          searchEl.dispatchEvent(new Event('change',{bubbles:true,cancelable:true}));
-          state.voiceSearchFilled=true;
-          diag('VOICE_UI_SEARCH',{voice:state.voiceName});
-          state.lastBlocker='searching-voice-option';
-          return true;
-        }catch(_){}
-      }
-    }
     const ctrl=findVoiceControl(snapshot);
     if(ctrl&&ctrl.el){
-      if(voiceWordRegex(state.voiceName).test(ctrl.label)){
+      if(!state.voiceDropdownOpened&&voiceWordRegex(state.voiceName).test(ctrl.label)){
         state.voiceApplied=true;
         state.voiceAppliedAt=Date.now();
         diag('VOICE_UI_APPLIED',{voice:state.voiceName,via:'already-selected',label:ctrl.label,attempts:state.voiceAttempts});
@@ -509,15 +547,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
     }
     if(state.voiceAttempts>=8){
       state.voiceSkipped=true;
-      const samples=[];
-      const pool=snapshot.all||snapshot.interactive;
-      for(let i=0;i<pool.length&&samples.length<14;i++){
-        const el=pool[i];
-        if(!isVisibleEl(el))continue;
-        const t=tag(el),r=role(el),l=label(el);
-        if((t==='MAT-SELECT'||t==='SELECT'||r==='combobox'||r==='option'||(t==='BUTTON'&&/voice|settings|tune/.test(l)))&&l)samples.push(t+':'+r+':'+l.slice(0,48));
-      }
-      diag('VOICE_UI_SKIPPED',{attempts:state.voiceAttempts,uiOpened:state.instructionUiOpened||state.voiceUiOpened,dropdownOpened:state.voiceDropdownOpened,reason:state.voiceDropdownOpened?'option-not-found':'voice-control-not-found',requested:state.voiceName,sampleControls:samples});
+      diag('VOICE_UI_SKIPPED',{attempts:state.voiceAttempts,uiOpened:state.instructionUiOpened||state.voiceUiOpened,dropdownOpened:state.voiceDropdownOpened,reason:state.voiceDropdownOpened?'option-not-found':'voice-control-not-found',requested:state.voiceName});
       if((state.instructionUiOpened||state.voiceUiOpened)&&!state.instructionCloseAttempted){closeInstructionOverlay(snapshot);return true;}
       return false;
     }

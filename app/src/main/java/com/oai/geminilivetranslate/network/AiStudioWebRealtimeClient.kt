@@ -1134,7 +1134,11 @@ internal class AiStudioWebRealtimeClient(
             val parsed = runCatching { JSONObject(text) }.getOrNull()
             val kind = parsed?.optString("kind").orEmpty()
             when {
-                kind == "R17_TRANSLATION_CONFIG_GUARD" || kind == "R17_SCREEN_SETUP_GUARD" ->
+                kind == "R17_TRANSLATION_CONFIG_GUARD" ||
+                    kind == "R17_SCREEN_SETUP_GUARD" ||
+                    kind == "R17_SYSTEM_INSTRUCTION_APPLIED" ||
+                    kind == "R17_SYSTEM_INSTRUCTION_OPEN" ||
+                    kind == "R17_SYSTEM_INSTRUCTION_SKIPPED" ->
                     logger.log(2, "AiStudioBootstrap", "JS_$kind ${safe(text, 2800)}")
                 kind.startsWith("R17_") -> logger.log(3, "AiStudioBootstrap", "JS_$kind ${safe(text, 2800)}")
                 kind.startsWith("R183_") -> logger.log(if (kind.contains("ERROR")) 1 else 2, "AiStudioLanguage", "JS_$kind ${safe(text, 2800)}")
@@ -1171,8 +1175,7 @@ internal class AiStudioWebRealtimeClient(
                     kind == "R14_STREAM_HEARTBEAT_INJECTED" ||
                     kind == "R14_STREAM_FETCH_STATUS" ||
                     kind == "R14_STREAM_VIDEO_REPLACED" ||
-                    kind == "R14_STREAM_SCHEMA_PROBE" ||
-                    kind == "R14_STREAM_SCHEMA_PROBE_DONE" ||
+                    kind == "R14_STREAM_SYSTEM_PROMPT_VERIFIED" ||
                     kind == "R14_SCREEN_HEARTBEAT_DOM_SENT" ->
                     logger.log(2, "AiStudioTransport", "JS_$kind ${safe(text, 1200)}")
                 kind == "R16_INTERACTION_SHAPE" ->

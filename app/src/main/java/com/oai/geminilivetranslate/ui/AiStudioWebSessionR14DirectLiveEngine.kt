@@ -63,8 +63,7 @@ object AiStudioWebSessionR14DirectLiveEngine {
     screenVoiceName:'',
     screenSystemPrompt:'',
     streamSystemPromptSent:false,
-    streamVoiceOverridden:false,
-    schemaProbeStarted:false
+    streamVoiceOverridden:false
   };
 
   function bridge(kind,payload){
@@ -161,113 +160,6 @@ object AiStudioWebSessionR14DirectLiveEngine {
     }
     return s.slice(0,220).replace(/[A-Za-z0-9+/=_-]{32,}/g,'<b64>');
   }
-  function probeInteractionSchema(){
-    if(state.schemaProbeStarted)return;
-    state.schemaProbeStarted=true;
-    try{
-      const urls=[];
-      const seen=new Set();
-      function addUrl(u){
-        try{
-          const s=String(u||'');
-          if(!s||seen.has(s))return;
-          if(s.indexOf('.js')<0&&s.indexOf('/js/')<0)return;
-          if(s.indexOf('aistudio.google.com')<0&&s.indexOf('gstatic.com')<0)return;
-          seen.add(s);urls.push(s);
-        }catch(_){}
-      }
-      try{const scripts=document.querySelectorAll('script[src]');for(let i=0;i<scripts.length;i++)addUrl(scripts[i].src);}catch(_){}
-      try{
-        if(typeof performance!=='undefined'&&typeof performance.getEntriesByType==='function'){
-          const entries=performance.getEntriesByType('resource')||[];
-          for(let i=0;i<entries.length;i++){
-            const e=entries[i];
-            if(e&&(e.initiatorType==='script'||String(e.name||'').indexOf('.js')>=0))addUrl(e.name);
-          }
-        }
-      }catch(_){}
-      const list=urls.slice(0,45);
-      let idx=0,hits=0,checked=0,pendingFn='',fnFound=false;
-      const MAX_HITS=12;
-      function findDefPos(txt,name){
-        if(!name)return -1;
-        const pats=['function '+name+'(',name+'=function(',name+'=class ','class '+name+'{','class '+name+' ','var '+name+'=','const '+name+'='];
-        for(let i=0;i<pats.length;i++){
-          const p=txt.indexOf(pats[i]);
-          if(p>=0)return p;
-        }
-        return -1;
-      }
-      function emitChunks(base,label,raw,maxParts){
-        const clean=String(raw||'').replace(/\s+/g,' ');
-        const step=720;
-        for(let p=0;p<maxParts&&p*step<clean.length&&hits<MAX_HITS;p++){
-          hits++;
-          emit('STREAM_SCHEMA_PROBE',{hit:hits,file:base,needle:label,part:p+1,snippet:clean.slice(p*step,(p+1)*step)});
-        }
-      }
-      function next(){
-        if(idx>=list.length||hits>=MAX_HITS){
-          emit('STREAM_SCHEMA_PROBE_DONE',{scriptsFound:urls.length,scriptsChecked:checked,hits:hits,fnFound:fnFound,pendingFn:pendingFn});
-          return;
-        }
-        const u=list[idx++];
-        const base=String(u.split('?')[0].split('/').pop()||'').slice(0,80);
-        Promise.resolve().then(function(){
-          return window.fetch(u,{cache:'force-cache',credentials:'omit'});
-        }).then(function(r){
-          if(!r||!r.ok)return '';
-          return r.text();
-        }).then(function(txt){
-          checked++;
-          if(typeof txt==='string'&&txt.length>0){
-            const pos=txt.indexOf('createInteractionBidiStream');
-            if(pos>=0){
-              const win=txt.slice(pos,Math.min(txt.length,pos+900));
-              const mSetup=win.match(/setup\([^)]*\)\{[^}]*=\s*([A-Za-z0-9_$]+)\(/);
-              const mCodec=win.match(/createInteractionBidiStream[^;]{0,140},([A-Za-z0-9_$]+),Object\.assign/);
-              const setupFn=mSetup&&mSetup[1]?mSetup[1]:'';
-              const codecFn=mCodec&&mCodec[1]?mCodec[1]:'';
-              if(setupFn){
-                const fPos=findDefPos(txt,setupFn);
-                if(fPos>=0){
-                  fnFound=true;
-                  emitChunks(base,'fn:'+setupFn,txt.slice(fPos,Math.min(txt.length,fPos+2160)),3);
-                }else{
-                  pendingFn=setupFn;
-                }
-              }
-              if(codecFn&&hits<MAX_HITS){
-                const cPos=findDefPos(txt,codecFn);
-                if(cPos>=0){
-                  emitChunks(base,'codec:'+codecFn,txt.slice(cPos,Math.min(txt.length,cPos+720)),1);
-                }
-              }
-              const siNeedles=['systemInstruction','system_instruction'];
-              for(let k=0;k<siNeedles.length&&hits<MAX_HITS;k++){
-                const nd=siNeedles[k];
-                let sPos=txt.indexOf(nd),cnt=0;
-                while(sPos>=0&&cnt<2&&hits<MAX_HITS){
-                  emitChunks(base,'si:'+nd,txt.slice(Math.max(0,sPos-200),Math.min(txt.length,sPos+450)),1);
-                  cnt++;
-                  sPos=txt.indexOf(nd,sPos+nd.length);
-                }
-              }
-            }else if(pendingFn&&!fnFound&&hits<MAX_HITS){
-              const fPos=findDefPos(txt,pendingFn);
-              if(fPos>=0){
-                fnFound=true;
-                emitChunks(base,'fn:'+pendingFn,txt.slice(fPos,Math.min(txt.length,fPos+2160)),3);
-              }
-            }
-          }
-        }).catch(function(){}).then(function(){setTimeout(next,20);});
-      }
-      setTimeout(next,50);
-    }catch(e){
-      emit('STREAM_SCHEMA_PROBE_DONE',{error:String(e&&e.message||'err').slice(0,120)});
-    }
-  }
   function wrapInteractionReadableStream(body){
     try{
       if(!body||typeof body.pipeThrough!=='function'||typeof TransformStream!=='function')return body;
@@ -289,9 +181,8 @@ object AiStudioWebSessionR14DirectLiveEngine {
               txt=chunk;
             }
             const hasSetup=txt.indexOf('models%2F')>=0||txt.indexOf('models/')>=0;
-            if(hasSetup&&!state.schemaProbeStarted){setTimeout(probeInteractionSchema,1500);}
             const hasVideo=txt.indexOf('image%2Fjpeg')>=0||txt.indexOf('image/jpeg')>=0;
-            if(hasSetup&&state.screenVoiceName&&txt.indexOf('req0___data__=')>=0&&(!isBytes||encoder)){
+            if(hasSetup&&txt.indexOf('req0___data__=')>=0&&(!isBytes||encoder)){
               try{
                 const parts=txt.split('&');
                 for(let j=0;j<parts.length;j++){
@@ -300,7 +191,11 @@ object AiStudioWebSessionR14DirectLiveEngine {
                     const rawVal=seg.slice('req0___data__='.length);
                     const decoded=decodeURIComponent(rawVal.replace(/\+/g,'%20'));
                     const arr=JSON.parse(decoded);
-                    if(Array.isArray(arr)&&Array.isArray(arr[0])&&arr[0].length>=3&&typeof arr[0][0]==='string'&&arr[0][0].indexOf('models/')===0){
+                    if(Array.isArray(arr)&&Array.isArray(arr[0])&&typeof arr[0][1]==='string'&&arr[0][1].trim().length>=20){
+                      state.streamSystemPromptSent=true;
+                      emit('STREAM_SYSTEM_PROMPT_VERIFIED',{model:String(arr[0][0]||''),chars:arr[0][1].length});
+                    }
+                    if(state.screenVoiceName&&Array.isArray(arr)&&Array.isArray(arr[0])&&arr[0].length>=3&&typeof arr[0][0]==='string'&&arr[0][0].indexOf('models/')===0){
                       const prevVoice=String(arr[0][2]||'');
                       const isLivePrebuilt=/^[A-Z][a-zA-Z]{1,31}$/.test(state.screenVoiceName);
                       if(!isLivePrebuilt){

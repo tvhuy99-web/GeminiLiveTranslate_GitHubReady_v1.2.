@@ -53,6 +53,7 @@ internal class AiStudioWebRealtimeClient(
     private val voiceName: String? = null,
     private val translateSystemInstruction: String? = null,
     private val proactiveVideo: Boolean = false,
+    private val allowRealMicInput: Boolean = false,
 ) {
     private val appContext = GeminiTranslateApp.requireAppContext()
     private val main = Handler(Looper.getMainLooper())
@@ -799,8 +800,9 @@ internal class AiStudioWebRealtimeClient(
         } else {
             "(window.__AIS_R183_LANGUAGE__?window.__AIS_R183_LANGUAGE__.configure($language):({ok:false,error:'r183-language-not-installed'}))"
         }
+        val realMicJs = if (allowRealMicInput) "true" else "false"
         val screenCall = if (screenDescription) {
-            "(window.__AIS_R19_SCREEN_VIDEO__?window.__AIS_R19_SCREEN_VIDEO__.configure(true,false):({ok:false,error:'r19-not-installed'}))"
+            "(window.__AIS_R19_SCREEN_VIDEO__?window.__AIS_R19_SCREEN_VIDEO__.configure(true,$realMicJs):({ok:false,error:'r19-not-installed'}))"
         } else {
             "null"
         }
@@ -809,7 +811,7 @@ internal class AiStudioWebRealtimeClient(
         val directScreenCall = if (screenDescription) {
             "(window.__AIS_LIVE_DIRECT_ENGINE__&&typeof window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat==='function'?window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat($heartbeatEnabledJs,$screenHeartbeat,$requestedVoice,$requestedPrompt):({ok:false,error:'r14-screen-heartbeat-not-installed'}))"
         } else {
-            "(window.__AIS_LIVE_DIRECT_ENGINE__&&typeof window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat==='function'?window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat(false,'',$requestedVoice,$requestedPrompt):null)"
+            "(window.__AIS_LIVE_DIRECT_ENGINE__&&typeof window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat==='function'?window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat(false,'',$requestedVoice,''):null)"
         }
         val proactiveSyncCall = if (screenDescription) {
             "(window.__AIS_R19_SCREEN_VIDEO__&&typeof window.__AIS_R19_SCREEN_VIDEO__.setProactiveVideo==='function'?window.__AIS_R19_SCREEN_VIDEO__.setProactiveVideo($proactiveJs):null)"

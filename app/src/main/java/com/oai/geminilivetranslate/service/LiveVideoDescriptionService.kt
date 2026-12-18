@@ -272,7 +272,7 @@ class LiveVideoDescriptionService : Service() {
                                     "dispatchesBeforeStart=${frameDispatchSeq.get()}",
                             )
                             publish("Đang mô tả thời gian thực", running = true)
-                            if (activeMicEnabled) startMicCapture()
+                            if (activeMicEnabled && selectedBackend != "ai_studio") startMicCapture()
                             logger.log(
                                 2,
                                 TAG,

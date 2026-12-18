@@ -160,11 +160,12 @@ internal class AiStudioVoiceCatalogLoader(
             val root = runCatching { JSONObject(decoded) }.getOrNull()
             val netHits = root?.optInt("netHits", 0) ?: 0
             val domHits = root?.optInt("domHits", 0) ?: 0
+            val openedVoice = root?.optBoolean("openedVoice", false) ?: false
             val voices = parseVoices(root)
             logger.log(
                 3,
                 TAG,
-                "R39_VOICE_WEB_SCAN model=$activeModel attempt=${attempt + 1} count=${voices.size} netHits=$netHits domHits=$domHits",
+                "R39_VOICE_WEB_SCAN model=$activeModel attempt=${attempt + 1} count=${voices.size} netHits=$netHits domHits=$domHits openedVoice=$openedVoice",
             )
             if (voices.size > 0 && voices.size == lastCount) {
                 stableHits++
@@ -172,9 +173,9 @@ internal class AiStudioVoiceCatalogLoader(
                 lastCount = voices.size
                 stableHits = 0
             }
-            val enoughFromNet = netHits > 0 && voices.size >= 10 && stableHits >= 1
-            val enoughFromDom = voices.size >= 5 && stableHits >= 1
-            if (enoughFromNet || enoughFromDom) {
+            val enoughLarge = voices.size >= 100 && stableHits >= 1
+            val enoughAfterOpen = openedVoice && voices.size >= 5 && stableHits >= 1
+            if (enoughLarge || enoughAfterOpen) {
                 finish(voices, "", netHits, domHits)
             } else if (attempt < MAX_SCANS - 1) {
                 main.postDelayed({ scanCatalog(attempt + 1) }, 1_100L)
@@ -256,8 +257,8 @@ internal class AiStudioVoiceCatalogLoader(
     companion object {
         private const val TAG = "VoiceCatalog"
         private const val AI_STUDIO_ORIGIN = "https://aistudio.google.com"
-        private const val TIMEOUT_MS = 16_000L
-        private const val MAX_SCANS = 7
+        private const val TIMEOUT_MS = 18_000L
+        private const val MAX_SCANS = 8
 
         private val cache = ConcurrentHashMap<String, List<GeminiVoiceOption>>()
         private val REGIONAL_ID_REGEX = Regex("^[a-z]{2,3}-[a-z]{2,4}-[a-z0-9_-]{2,}$", RegexOption.IGNORE_CASE)
@@ -548,21 +549,21 @@ internal class AiStudioVoiceCatalogLoader(
         addVoice(mainName,mainName,'','','',extra,false);
       }
     }
-    if(voicesMap.size<5){
+    if(!openedVoice){
       let voiceCtrl=null;
       for(let i=0;i<all.length;i++){
         const el=all[i];if(!isVisible(el))continue;
         const t=tag(el),r=role(el),hp=attr(el,'aria-haspopup').toLowerCase();
         if(!(t==='SELECT'||t==='MAT-SELECT'||r==='combobox'||r==='listbox'||hp==='listbox'||hp==='menu'||t==='BUTTON'))continue;
         const l=label(el),am=ancMeta(el);
-        if(/gemini-|\bmodel\b|temperature|media.?resolution|thinking|safety|language|camera|microphone|\bmic\b|share.?screen|\bstart\b|\bstop\b/.test(l))continue;
-        const hasV=/\bvoice\b/.test(l)||/\bvoice\b|ms-voice|voice-select|voice-picker/.test(am)||/\b(fola|puck|charon|kore|fenrir|aoede|leda|orus|zephyr)\b/.test(l);
-        if(hasV&&(t!=='BUTTON'||/\bvoice\b/.test(l)||/\bvoice\b/.test(am)||!!hp)){voiceCtrl=el;break;}
+        if(/gemini-|\bmodel\b|temperature|media.?resolution|thinking|safety|language|camera|microphone|\bmic\b|share.?screen|\bstart\b|\bstop\b|play.?current.?voice|play.?voice|voice.?sample|play_arrow|preview|listen/.test(l))continue;
+        const hasV=/voice_selection|\bvoice\b/.test(l)||/\bvoice\b|ms-voice|voice-select|voice-picker/.test(am)||/\b(fola|puck|charon|kore|fenrir|aoede|leda|orus|zephyr)\b/.test(l);
+        if(hasV&&(t!=='BUTTON'||/voice_selection|\bvoice\b/.test(l)||/\bvoice\b/.test(am)||!!hp)){voiceCtrl=el;if(/voice_selection/.test(l))break;}
       }
-      if(voiceCtrl&&!openedVoice){
+      if(voiceCtrl){
         openedVoice=true;
         try{voiceCtrl.click();}catch(_){}
-      }else if(!voiceCtrl&&!openedSettings){
+      }else if(!openedSettings){
         for(let i=0;i<all.length;i++){
           const el=all[i];if(!isVisible(el))continue;
           const t=tag(el),r=role(el);

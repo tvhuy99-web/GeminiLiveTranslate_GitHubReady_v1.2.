@@ -5,6 +5,7 @@ import android.content.Context
 data class AiApiSettings(
     val provider: String = AiApiSettingsStore.PROVIDER_GEMINI,
     val geminiModel: String = AppPreferences.VIDEO_DESCRIPTION_MODEL,
+    val aiStudioModel: String = AppPreferences.VIDEO_DESCRIPTION_MODEL,
     val proxyUrl: String = AiApiSettingsStore.DEFAULT_PROXY_URL,
     val proxyModel: String = "",
     val streamingEnabled: Boolean = true,
@@ -18,16 +19,23 @@ class AiApiSettingsStore(context: Context) {
     private val prefs = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun load(): AiApiSettings = AiApiSettings(
-        provider = prefs.getString(KEY_PROVIDER, PROVIDER_GEMINI)
-            .orEmpty()
-            .takeIf { it == PROVIDER_GEMINI || it == PROVIDER_OPENAI }
-            ?: PROVIDER_GEMINI,
-        geminiModel = prefs.getString(KEY_GEMINI_MODEL, AppPreferences.VIDEO_DESCRIPTION_MODEL)
+    fun load(): AiApiSettings {
+        val savedGeminiModel = prefs.getString(KEY_GEMINI_MODEL, AppPreferences.VIDEO_DESCRIPTION_MODEL)
             .orEmpty()
             .trim()
             .removePrefix("models/")
-            .ifBlank { AppPreferences.VIDEO_DESCRIPTION_MODEL },
+            .ifBlank { AppPreferences.VIDEO_DESCRIPTION_MODEL }
+        return AiApiSettings(
+        provider = prefs.getString(KEY_PROVIDER, PROVIDER_GEMINI)
+            .orEmpty()
+            .takeIf { it == PROVIDER_GEMINI || it == PROVIDER_OPENAI || it == PROVIDER_AI_STUDIO }
+            ?: PROVIDER_GEMINI,
+        geminiModel = savedGeminiModel,
+        aiStudioModel = prefs.getString(KEY_AI_STUDIO_MODEL, savedGeminiModel)
+            .orEmpty()
+            .trim()
+            .removePrefix("models/")
+            .ifBlank { savedGeminiModel },
         proxyUrl = prefs.getString(KEY_PROXY_URL, DEFAULT_PROXY_URL)
             .orEmpty()
             .trim()
@@ -46,18 +54,25 @@ class AiApiSettingsStore(context: Context) {
         summaryPrompt = prefs.getString(KEY_SUMMARY_PROMPT, VideoDescriptionPromptDefaults.SUMMARY)
             .orEmpty()
             .ifBlank { VideoDescriptionPromptDefaults.SUMMARY },
-    )
+        )
+    }
 
     fun clear(): Boolean = prefs.edit().clear().commit()
 
     fun save(settings: AiApiSettings) {
-        val provider = settings.provider.takeIf { it == PROVIDER_GEMINI || it == PROVIDER_OPENAI }
-            ?: PROVIDER_GEMINI
+        val provider = settings.provider.takeIf {
+            it == PROVIDER_GEMINI || it == PROVIDER_OPENAI || it == PROVIDER_AI_STUDIO
+        } ?: PROVIDER_GEMINI
         prefs.edit()
             .putString(KEY_PROVIDER, provider)
             .putString(
                 KEY_GEMINI_MODEL,
                 settings.geminiModel.trim().removePrefix("models/")
+                    .ifBlank { AppPreferences.VIDEO_DESCRIPTION_MODEL },
+            )
+            .putString(
+                KEY_AI_STUDIO_MODEL,
+                settings.aiStudioModel.trim().removePrefix("models/")
                     .ifBlank { AppPreferences.VIDEO_DESCRIPTION_MODEL },
             )
             .putString(KEY_PROXY_URL, settings.proxyUrl.trim().ifBlank { DEFAULT_PROXY_URL })
@@ -79,10 +94,12 @@ class AiApiSettingsStore(context: Context) {
     companion object {
         const val PROVIDER_GEMINI = "gemini"
         const val PROVIDER_OPENAI = "openai"
+        const val PROVIDER_AI_STUDIO = "ai_studio"
         const val DEFAULT_PROXY_URL = "https://openrouter.ai/api/v1/chat/completions"
         private const val PREFS_NAME = "gemini_translate_ai_api"
         private const val KEY_PROVIDER = "provider"
         private const val KEY_GEMINI_MODEL = "geminiModel"
+        private const val KEY_AI_STUDIO_MODEL = "aiStudioModel"
         private const val KEY_PROXY_URL = "proxyUrl"
         private const val KEY_PROXY_MODEL = "proxyModel"
         private const val KEY_STREAMING = "streamingEnabled"

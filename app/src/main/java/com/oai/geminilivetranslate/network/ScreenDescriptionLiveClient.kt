@@ -219,7 +219,7 @@ internal class ScreenDescriptionLiveClient(
                         2,
                         TAG,
                         "AI_STUDIO_SETUP_COMPLETE model=$model " +
-                            "promptChars=${resolvedPrompt.length} micInput=false frameFlow=continuous-latest",
+                            "promptChars=${resolvedPrompt.length} micInput=$micEnabled frameFlow=continuous-latest",
                     )
                     listener.onSetupComplete()
                 }
@@ -249,6 +249,7 @@ internal class ScreenDescriptionLiveClient(
             screenDescriptionPrompt = resolvedPrompt,
             voiceName = voiceName,
             proactiveVideo = proactiveVideo,
+            allowRealMicInput = micEnabled,
         )
         studioBackend = backend
         backend.connect()

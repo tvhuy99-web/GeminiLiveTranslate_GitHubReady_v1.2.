@@ -11,7 +11,8 @@ class AiStudioAllModesRoutingSourceTest {
     @Test
     fun aiStudioBypassesGlobalGeminiKeyGateAndStreamsFileTranscribe() {
         val text = source("src/main/java/com/oai/geminilivetranslate/service/TranslationService.kt")
-        assertTrue(text.contains("!aiStudioMode && apiKey.isNullOrBlank()"))
+        assertTrue(text.contains("needsGeminiApiKey && apiKey.isNullOrBlank()"))
+        assertTrue(text.contains("AiStudioSubtitleTranslationClient("))
         assertTrue(text.contains("liveCredential(apiKey)"))
         assertTrue(text.contains("useLiveFileTranscribe"))
         assertTrue(text.contains("mode == SourceMode.FILE && !transcribeFileViaLive"))

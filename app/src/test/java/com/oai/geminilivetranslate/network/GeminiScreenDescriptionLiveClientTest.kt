@@ -153,4 +153,43 @@ class GeminiScreenDescriptionLiveClientTest {
         assertFalse(realtimeInput.has("video"))
         assertFalse(realtimeInput.has("audioStreamEnd"))
     }
+
+    @Test
+    fun isTurnFinallyCompleteRespectsInteractionStatusForThinkingModels() {
+        assertTrue(GeminiScreenDescriptionLiveClient.isTurnFinallyComplete(turnComplete = true))
+        assertFalse(GeminiScreenDescriptionLiveClient.isTurnFinallyComplete(turnComplete = false))
+        assertFalse(
+            GeminiScreenDescriptionLiveClient.isTurnFinallyComplete(
+                turnComplete = true,
+                interactionStatus = "IN_PROGRESS",
+            ),
+        )
+        assertTrue(
+            GeminiScreenDescriptionLiveClient.isTurnFinallyComplete(
+                turnComplete = true,
+                interactionStatus = "IDLE",
+            ),
+        )
+        assertTrue(
+            GeminiScreenDescriptionLiveClient.isTurnFinallyComplete(
+                turnComplete = false,
+                interactionStatus = "IDLE",
+            ),
+        )
+    }
+
+    @Test
+    fun systemInstructionOmitsHeartbeatWordingWhenProactiveVideoEnabled() {
+        val proactivePrompt = GeminiScreenDescriptionLiveClient.systemInstruction(
+            outputLanguage = "Tiếng Việt",
+            proactiveVideo = true,
+        )
+        val heartbeatPrompt = GeminiScreenDescriptionLiveClient.systemInstruction(
+            outputLanguage = "Tiếng Việt",
+            proactiveVideo = false,
+        )
+
+        assertFalse(proactivePrompt.lowercase().contains("heartbeat"))
+        assertTrue(heartbeatPrompt.lowercase().contains("heartbeat"))
+    }
 }

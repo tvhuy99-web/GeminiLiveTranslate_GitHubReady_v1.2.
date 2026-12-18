@@ -53,6 +53,7 @@ internal class AiStudioWebRealtimeClient(
     private val voiceName: String? = null,
     private val translateSystemInstruction: String? = null,
     private val proactiveVideo: Boolean = false,
+    private val allowRealMicInput: Boolean = false,
 ) {
     private val appContext = GeminiTranslateApp.requireAppContext()
     private val main = Handler(Looper.getMainLooper())
@@ -293,10 +294,15 @@ internal class AiStudioWebRealtimeClient(
             webView = null
             if (current != null) {
                 runCatching { current.stopLoading() }
-                runCatching { current.onPause() }
                 runCatching { current.removeJavascriptInterface(DIAGNOSTIC_BRIDGE_NAME) }
                 runCatching { current.removeJavascriptInterface(NATIVE_TAP_BRIDGE_NAME) }
+                runCatching { current.webChromeClient = null }
+                runCatching { current.loadUrl("about:blank") }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    runCatching { current.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true) }
+                }
                 AiStudioDebugWebViewHost.retain(current, logger, "live-close-${if (setupDelivered.get()) "after-setup" else "before-setup"}")
+                main.postDelayed({ runCatching { current.onPause() } }, 150L)
             }
         }
         val stats = responseStats()
@@ -473,7 +479,7 @@ internal class AiStudioWebRealtimeClient(
                     !resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
                 val granted = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
                     PackageManager.PERMISSION_GRANTED
-                val allowRealMic = !screenDescription
+                val allowRealMic = !screenDescription || allowRealMicInput
                 if (audioOnly && granted && allowRealMic) {
                     req.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
                     logger.log(2, "AiStudioAuthMedia", "WEB_PERMISSION audio=true video=false androidMic=true realMicAllowed=true result=granted")
@@ -799,17 +805,18 @@ internal class AiStudioWebRealtimeClient(
         } else {
             "(window.__AIS_R183_LANGUAGE__?window.__AIS_R183_LANGUAGE__.configure($language):({ok:false,error:'r183-language-not-installed'}))"
         }
+        val realMicJs = if (allowRealMicInput) "true" else "false"
         val screenCall = if (screenDescription) {
-            "(window.__AIS_R19_SCREEN_VIDEO__?window.__AIS_R19_SCREEN_VIDEO__.configure(true,false):({ok:false,error:'r19-not-installed'}))"
+            "(window.__AIS_R19_SCREEN_VIDEO__?window.__AIS_R19_SCREEN_VIDEO__.configure(true,$realMicJs):({ok:false,error:'r19-not-installed'}))"
         } else {
             "null"
         }
         val proactiveJs = if (screenDescription && proactiveVideo) "true" else "false"
         val heartbeatEnabledJs = if (screenDescription && !proactiveVideo && screenDescriptionModel != GeminiLiveDuplexScreenClient.MODEL) "true" else "false"
         val directScreenCall = if (screenDescription) {
-            "(window.__AIS_LIVE_DIRECT_ENGINE__&&typeof window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat==='function'?window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat($heartbeatEnabledJs,$screenHeartbeat):({ok:false,error:'r14-screen-heartbeat-not-installed'}))"
+            "(window.__AIS_LIVE_DIRECT_ENGINE__&&typeof window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat==='function'?window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat($heartbeatEnabledJs,$screenHeartbeat,$requestedVoice,$requestedPrompt):({ok:false,error:'r14-screen-heartbeat-not-installed'}))"
         } else {
-            "null"
+            "(window.__AIS_LIVE_DIRECT_ENGINE__&&typeof window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat==='function'?window.__AIS_LIVE_DIRECT_ENGINE__.configureScreenHeartbeat(false,'',$requestedVoice,''):null)"
         }
         val proactiveSyncCall = if (screenDescription) {
             "(window.__AIS_R19_SCREEN_VIDEO__&&typeof window.__AIS_R19_SCREEN_VIDEO__.setProactiveVideo==='function'?window.__AIS_R19_SCREEN_VIDEO__.setProactiveVideo($proactiveJs):null)"
@@ -837,7 +844,7 @@ internal class AiStudioWebRealtimeClient(
                 if (screenBridge != null) lastScreenVideoState = screenBridge.toString()
                 if (directScreen != null) lastDirectState = directScreen.toString()
                 updateBootstrapProgress(bootstrap)
-                logger.log(2, "AiStudioBootstrap", "CONFIGURED target=$targetLanguage transcribe=$transcribe screenDescription=$screenDescription model=${targetLiveModel()} languageGuardConfigured=$languageGuardConfigured screenHeartbeat=${directScreen?.optBoolean("screenHeartbeatEnabled", false) == true}")
+                logger.log(2, "AiStudioBootstrap", "CONFIGURED target=$targetLanguage transcribe=$transcribe screenDescription=$screenDescription model=${targetLiveModel()} voice=${voiceName.orEmpty().ifBlank { "DEFAULT" }} promptChars=${effectivePrompt.length} languageGuardConfigured=$languageGuardConfigured screenHeartbeat=${directScreen?.optBoolean("screenHeartbeatEnabled", false) == true}")
             } else if (decoded.isNotBlank()) {
                 logger.log(2, "AiStudioBootstrap", "CONFIG_PENDING bootstrapOk=$bootstrapOk languageOk=$languageOk screenOk=$screenOk directScreenOk=$directScreenOk ${safe(decoded, 1200)}")
             }
@@ -1132,6 +1139,12 @@ internal class AiStudioWebRealtimeClient(
             val parsed = runCatching { JSONObject(text) }.getOrNull()
             val kind = parsed?.optString("kind").orEmpty()
             when {
+                kind == "R17_TRANSLATION_CONFIG_GUARD" ||
+                    kind == "R17_SCREEN_SETUP_GUARD" ||
+                    kind == "R17_SYSTEM_INSTRUCTION_APPLIED" ||
+                    kind == "R17_SYSTEM_INSTRUCTION_OPEN" ||
+                    kind == "R17_SYSTEM_INSTRUCTION_SKIPPED" ->
+                    logger.log(2, "AiStudioBootstrap", "JS_$kind ${safe(text, 2800)}")
                 kind.startsWith("R17_") -> logger.log(3, "AiStudioBootstrap", "JS_$kind ${safe(text, 2800)}")
                 kind.startsWith("R183_") -> logger.log(if (kind.contains("ERROR")) 1 else 2, "AiStudioLanguage", "JS_$kind ${safe(text, 2800)}")
                 kind.startsWith("R19_FORENSIC_") -> logger.log(1, "AiStudioScreenVideo", "JS_$kind ${safe(text, 800)}")
@@ -1160,6 +1173,14 @@ internal class AiStudioWebRealtimeClient(
                     kind == "R14_SCREEN_TURN_COMPLETE" ->
                     logger.log(if (kind.contains("ERROR")) 1 else 3, "AiStudioTransport", "JS_$kind ${safe(text, 1200)}")
                 kind == "R14_INTERACTION_REQ_SHAPE" ||
+                    kind == "R14_INTERACTION_STREAM_CHUNK" ||
+                    kind == "R14_INTERACTION_TEXT_CHUNK" ||
+                    kind == "R14_STREAM_VOICE_OVERRIDDEN" ||
+                    kind == "R14_STREAM_VOICE_SKIPPED" ||
+                    kind == "R14_STREAM_HEARTBEAT_INJECTED" ||
+                    kind == "R14_STREAM_FETCH_STATUS" ||
+                    kind == "R14_STREAM_VIDEO_REPLACED" ||
+                    kind == "R14_STREAM_SYSTEM_PROMPT_VERIFIED" ||
                     kind == "R14_SCREEN_HEARTBEAT_DOM_SENT" ->
                     logger.log(2, "AiStudioTransport", "JS_$kind ${safe(text, 1200)}")
                 kind == "R16_INTERACTION_SHAPE" ->

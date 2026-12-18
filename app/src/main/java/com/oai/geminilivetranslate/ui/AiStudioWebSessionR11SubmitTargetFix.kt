@@ -321,14 +321,14 @@ object AiStudioWebSessionR11SubmitTargetFix {
             }catch(err){return {ok:false,error:'PROMPT_SET_ERROR',detail:String(err).slice(0,600)};}
           }
 
-          function preparePromptIfAttachment(promptText){
+          function preparePromptIfAttachment(promptText,allowTextOnly){
             const net=window.__AIS_WEB_SESSION__,baseline=Number(net&&net.captureCount||0);
-            if(!attachmentPresent())return {ok:false,error:'NO_ATTACHMENT',baselineCaptureCount:baseline};
+            if(!allowTextOnly&&!attachmentPresent())return {ok:false,error:'NO_ATTACHMENT',baselineCaptureCount:baseline};
             const d=discover();
             if(!d.prompt)return {ok:false,error:'NO_PROMPT',baselineCaptureCount:baseline,hasAttachment:!!d.attachment,hasComposerRoot:!!d.composerRoot};
             const set=setPromptValue(d.prompt,promptText);
             if(net){net.expectedMarker='';net.lastResult=null;net.lastProgress=null;net.lastXhrLifecycle=null;}
-            const readiness=submissionReadinessIfAttachment();
+            const readiness=submissionReadinessIfAttachment(allowTextOnly);
             try{
               const post=discover(),semantic=semanticSubmitCandidates(post),best=semantic.length?semantic[0]:null;
               if(best&&!best.disabled&&best.score>=900){
@@ -341,10 +341,10 @@ object AiStudioWebSessionR11SubmitTargetFix {
             return out;
           }
 
-          function submitIfAttachment(){
+          function submitIfAttachment(allowTextOnly){
             const net=window.__AIS_WEB_SESSION__;
             const baseline=Number(net&&net.captureCount||0);
-            if(!attachmentPresent())return {ok:false,error:'NO_ATTACHMENT',baselineCaptureCount:baseline};
+            if(!allowTextOnly&&!attachmentPresent())return {ok:false,error:'NO_ATTACHMENT',baselineCaptureCount:baseline};
             const d=discover(),list=d.candidates;
             emit('R11_SUBMIT_TARGET_DISCOVERY',{
               expectedName:expectedName(),hasAttachment:!!d.attachment,hasPrompt:!!d.prompt,hasComposerRoot:!!d.composerRoot,
@@ -402,16 +402,16 @@ object AiStudioWebSessionR11SubmitTargetFix {
             });
           }
 
-          function submissionReadinessIfAttachment(){
+          function submissionReadinessIfAttachment(allowTextOnly){
             const net=window.__AIS_WEB_SESSION__,baseline=Number(net&&net.captureCount||0);
-            if(!attachmentPresent())return {ok:true,ready:false,error:'NO_ATTACHMENT',baselineCaptureCount:baseline};
+            if(!allowTextOnly&&!attachmentPresent())return {ok:true,ready:false,error:'NO_ATTACHMENT',baselineCaptureCount:baseline};
             const d=discover(),list=semanticSubmitCandidates(d);
             if(!list.length)return {ok:true,ready:false,error:'NO_SEMANTIC_SUBMIT',baselineCaptureCount:baseline,hasAttachment:!!d.attachment,hasPrompt:!!d.prompt,hasComposerRoot:!!d.composerRoot};
             const best=list[0],ready=!best.disabled&&best.score>=900;
             return {ok:true,ready:ready,disabled:!!best.disabled,score:best.score,label:best.label.slice(0,180),baselineCaptureCount:baseline,hasAttachment:!!d.attachment,hasPrompt:!!d.prompt,hasComposerRoot:!!d.composerRoot,fingerprint:fingerprint(best.button,d.composerRoot,d.prompt,d.attachment)};
           }
 
-          function nativeTargetIfAttachment(){
+          function nativeTargetIfAttachment(allowTextOnly){
             const net=window.__AIS_WEB_SESSION__,baseline=Number(net&&net.captureCount||0);
             const known=attachmentPresent();
             const d=discover(),semantic=semanticSubmitCandidates(d),cached=cachedPreparedTarget();
@@ -419,7 +419,7 @@ object AiStudioWebSessionR11SubmitTargetFix {
             if(cached){best={button:cached.button,score:cached.score,label:cached.label,disabled:false};fromCache=true;}
             else if(semantic.length)best=semantic[0];
             emit('R11_NATIVE_SUBMIT_DISCOVERY',{expectedName:expectedName(),attachmentKnown:known,hasAttachment:!!d.attachment,hasPrompt:!!d.prompt,hasComposerRoot:!!d.composerRoot,baselineCaptureCount:baseline,count:semantic.length,cachedTarget:!!cached,top:semantic.slice(0,8).map(function(x){return {score:x.score,label:x.label.slice(0,180),disabled:x.disabled,fingerprint:fingerprint(x.button,d.composerRoot,d.prompt,d.attachment)};})});
-            if(!known&&!cached)return {ok:false,error:'NO_ATTACHMENT',baselineCaptureCount:baseline};
+            if(!allowTextOnly&&!known&&!cached)return {ok:false,error:'NO_ATTACHMENT',baselineCaptureCount:baseline};
             if(!best)return {ok:false,error:'NO_SEMANTIC_SUBMIT',baselineCaptureCount:baseline};
             if(best.disabled||Number(best.score||0)<900)return {ok:false,error:'NO_HIGH_CONFIDENCE_SUBMIT',score:Number(best.score||-1),label:String(best.label||'').slice(0,180),baselineCaptureCount:baseline};
             const point=safeNativePoint(best.button);

@@ -27,7 +27,8 @@ object AiStudioWebSessionR17ProductionBootstrap {
     deepElements:0,interactiveControls:0,shadowRoots:0,frameDocuments:0,discoveryScans:0,
     streamScans:0,streamCandidates:0,streamAttempts:0,modelScans:0,modelCandidates:0,modelAttempts:0,modelSearchAttempts:0,
     startScans:0,startCandidates:0,startAttempts:0,startAckTimeouts:0,startStableScans:0,lastStartSignature:'',modelGuardInstalled:false,modelGuardRequests:0,
-    screenVideoWaitScans:0,modelRewriteRequests:0,modelRewriteCount:0,routeKind:'other'
+    screenVideoWaitScans:0,modelRewriteRequests:0,modelRewriteCount:0,routeKind:'other',
+    instructionAttempts:0,instructionUiOpened:false,instructionAppliedAt:0,instructionCloseAttempted:false,instructionSkipped:false
   };
   let synthetic=null,carrierGain=null,carrierContext=null,carrierOscillator=null,lastDiscoverySignature='';
   const clickTimes=new WeakMap();
@@ -87,6 +88,145 @@ object AiStudioWebSessionR17ProductionBootstrap {
     try{const r=window.__AIS_LIVE_DIRECT_ENGINE__;const d=r&&typeof r.describe==='function'?r.describe():null;if(d&&(d.templateObserved||Number(d.carrierRequests||0)>0))return {progress:true,kind:'carrier-template'};}catch(_){}
     return {progress:false,kind:'none'};
   }
+  function isVisibleEl(el){
+    try{
+      if(!el||!el.isConnected)return false;
+      const st=window.getComputedStyle(el);
+      if(st&&(st.display==='none'||st.visibility==='hidden'||st.opacity==='0'))return false;
+      const r=el.getBoundingClientRect();
+      return r.width>0&&r.height>0;
+    }catch(_){return false;}
+  }
+  function ancestorMeta(el){
+    const parts=[];
+    let cur=el&&el.parentElement;
+    for(let i=0;i<6&&cur&&cur!==document.body;i++,cur=cur.parentElement){
+      parts.push([tag(cur),attr(cur,'id'),attr(cur,'class'),attr(cur,'aria-label'),attr(cur,'data-testid'),role(cur)].filter(Boolean).join(' '));
+    }
+    return safeText(parts.join(' '),420).toLowerCase();
+  }
+  function findSystemInstructionTextarea(snapshot){
+    let best=null;
+    for(let i=0;i<snapshot.interactive.length;i++){
+      const el=snapshot.interactive[i];
+      if(tag(el)!=='TEXTAREA'||el.disabled||el.readOnly)continue;
+      const l=label(el),am=ancestorMeta(el);
+      const isSysLabel=/system.?instruction|system.?prompt|optional tone|style instructions|custom.?instruction/.test(l);
+      const isSysAnc=/system.?instruction|ms-system-instructions|system_instruction/.test(am);
+      if(!isSysLabel&&!isSysAnc&&/type something|start typing|ask anything|send a message|chat input/.test(l))continue;
+      let sc=0,via='';
+      if(isSysLabel){sc+=100;via='label';}
+      if(isSysAnc){sc+=90;via=via?via+'+anc':'anc';}
+      if(state.instructionUiOpened&&/dialog|drawer|sheet|panel|sidenav|settings|modal|cdk-overlay/.test(am)){sc+=50;via=via||'overlay';}
+      if(sc<50)continue;
+      if(isVisibleEl(el))sc+=15;
+      if(!best||sc>best.score)best={el:el,score:sc,via:via};
+    }
+    return best;
+  }
+  function findSystemInstructionOpener(snapshot){
+    let best=null;
+    for(let i=0;i<snapshot.interactive.length;i++){
+      const el=snapshot.interactive[i];
+      const t=tag(el),r=role(el);
+      if(!(t==='BUTTON'||t==='A'||r==='button'||r==='tab'||r==='menuitem'))continue;
+      if(el.disabled||attr(el,'disabled')||attr(el,'aria-disabled')==='true')continue;
+      if(!isVisibleEl(el))continue;
+      const l=label(el);
+      if(!l||/delete|remove|clear|trash|account|profile|api.?key|history|sign.?out|logout|feedback|help|docs|documentation|passport|gallery|apps|camera|webcam|microphone|\bmic\b|share screen|\bstart\b|\bstop\b|record/.test(l))continue;
+      let sc=0,kind='';
+      if(/system.?instruction|system.?prompt/.test(l)){sc=120;kind='system-instructions';}
+      else if(/run.?settings|toggle.?run.?settings/.test(l)){sc=80;kind='run-settings';}
+      else if(/\btune\b|model.?settings|live.?settings/.test(l)||(/settings/.test(l)&&!/privacy|cookie|notification|billing/.test(l))){sc=55;kind='settings';}
+      if(sc>0&&(!best||sc>best.score))best={el:el,score:sc,kind:kind,label:l.slice(0,90)};
+    }
+    return best;
+  }
+  function closeInstructionOverlay(snapshot){
+    state.instructionCloseAttempted=true;
+    let closeBtn=null;
+    for(let i=0;i<snapshot.interactive.length;i++){
+      const el=snapshot.interactive[i];
+      const t=tag(el),r=role(el);
+      if(!(t==='BUTTON'||r==='button'))continue;
+      if(el.disabled||attr(el,'aria-disabled')==='true'||!isVisibleEl(el))continue;
+      const l=label(el),am=ancestorMeta(el);
+      const inOverlay=/dialog|drawer|sheet|panel|sidenav|settings|modal|cdk-overlay|system.?instruction/.test(am);
+      const hasMatClose=el.hasAttribute&&el.hasAttribute('mat-dialog-close');
+      if(hasMatClose||(inOverlay&&/\b(close|done|save|apply|dismiss)\b/.test(l))){closeBtn=el;break;}
+      if(attr(el,'aria-expanded')==='true'&&/system.?instruction|run.?settings|\btune\b|settings/.test(l)){closeBtn=el;break;}
+    }
+    if(closeBtn){clickElement(closeBtn,'close-system-instructions');return true;}
+    try{document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',keyCode:27,bubbles:true}));}catch(_){}
+    return false;
+  }
+  function tryApplySystemInstructions(snapshot,hasStartControl){
+    if(!state.screenDescription||!state.systemPrompt||state.instructionSkipped||state.startAttempts>0)return false;
+    if(state.instructionApplied){
+      if(state.instructionUiOpened&&!state.instructionCloseAttempted){
+        closeInstructionOverlay(snapshot);
+        state.lastBlocker='closing-system-instructions';
+        return true;
+      }
+      if(state.instructionAppliedAt&&Date.now()-state.instructionAppliedAt<900){
+        state.lastBlocker='settling-system-instructions';
+        return true;
+      }
+      return false;
+    }
+    if(!hasStartControl&&!state.instructionUiOpened)return false;
+    const taHit=findSystemInstructionTextarea(snapshot);
+    if(taHit&&taHit.el){
+      try{
+        const ta=taHit.el;
+        const desc=Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value');
+        try{ta.focus();}catch(_){}
+        if(desc&&typeof desc.set==='function')desc.set.call(ta,state.systemPrompt);
+        else ta.value=state.systemPrompt;
+        ta.dispatchEvent(new Event('input',{bubbles:true,cancelable:true}));
+        ta.dispatchEvent(new Event('change',{bubbles:true,cancelable:true}));
+        try{ta.blur();}catch(_){}
+        const actual=String(ta.value||'');
+        if(actual.trim().length>=Math.min(20,state.systemPrompt.length)){
+          state.instructionApplied=true;
+          state.instructionAppliedAt=Date.now();
+          diag('SYSTEM_INSTRUCTION_APPLIED',{chars:state.systemPrompt.length,valueChars:actual.length,via:taHit.via,openedUi:state.instructionUiOpened,attempts:state.instructionAttempts});
+          if(state.instructionUiOpened&&!state.instructionCloseAttempted){closeInstructionOverlay(snapshot);}
+          state.lastBlocker='settling-system-instructions';
+          return true;
+        }
+      }catch(e){
+        diag('SYSTEM_INSTRUCTION_SKIPPED',{attempts:state.instructionAttempts,reason:'fill-error',name:String(e&&e.name||'Error'),message:String(e&&e.message||'').slice(0,160)});
+        state.instructionSkipped=true;
+        return false;
+      }
+    }
+    state.instructionAttempts++;
+    const opener=findSystemInstructionOpener(snapshot);
+    if(opener&&opener.el&&state.instructionAttempts<=4){
+      if(clickElement(opener.el,'open-'+opener.kind)){
+        state.instructionUiOpened=true;
+        diag('SYSTEM_INSTRUCTION_OPEN',{attempt:state.instructionAttempts,kind:opener.kind,label:opener.label});
+      }
+      state.lastBlocker='opening-system-instructions';
+      return true;
+    }
+    if(state.instructionAttempts>=6){
+      state.instructionSkipped=true;
+      const samples=[];
+      for(let i=0;i<snapshot.interactive.length&&samples.length<14;i++){
+        const el=snapshot.interactive[i];
+        if(!isVisibleEl(el))continue;
+        const t=tag(el),l=label(el);
+        if((t==='BUTTON'||t==='TEXTAREA'||role(el)==='button')&&l)samples.push(t+':'+l.slice(0,48));
+      }
+      diag('SYSTEM_INSTRUCTION_SKIPPED',{attempts:state.instructionAttempts,uiOpened:state.instructionUiOpened,reason:'textarea-not-found',sampleControls:samples});
+      if(state.instructionUiOpened&&!state.instructionCloseAttempted){closeInstructionOverlay(snapshot);return true;}
+      return false;
+    }
+    state.lastBlocker='waiting-system-instructions';
+    return true;
+  }
   function tryStart(snapshot){
     state.startScans++;if(setupSeen()){state.setupObserved=true;state.stage='setup-complete';state.lastBlocker='none';return;}
     if(!state.streamSelected){state.lastBlocker='waiting-stream';return;}if(!state.modelSeen&&!state.modelGuardInstalled){state.lastBlocker='waiting-model';return;}
@@ -99,6 +239,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
     }
     const scored=[];for(let i=0;i<snapshot.interactive.length;i++){const score=startScore(snapshot.interactive[i]);if(score>=7)scored.push({el:snapshot.interactive[i],score:score});}
     scored.sort(function(a,b){return b.score-a.score;});state.startCandidates=scored.length;
+    if(tryApplySystemInstructions(snapshot,scored.length>0)){return;}
     if(!scored.length){state.startStableScans=0;state.lastStartSignature='';state.lastBlocker='start-control-not-found';return;}
     const best=scored[0],sig=[tag(best.el),role(best.el),label(best.el).slice(0,180)].join('|');
     if(sig===state.lastStartSignature)state.startStableScans++;else{state.lastStartSignature=sig;state.startStableScans=1;}
@@ -152,6 +293,57 @@ object AiStudioWebSessionR17ProductionBootstrap {
     const keys=Object.keys(node);for(let i=0;i<keys.length;i++){const r=patchTranslationTree(node[keys[i]],d+1);changed+=r.changed;seen+=r.seen;}
     return {changed:changed,seen:seen};
   }
+  function shapeJspb(node,depth){
+    const d=depth||0;if(d>6)return '...';
+    if(node===null||node===undefined)return 'null';
+    if(typeof node==='string')return node.length<=40?JSON.stringify(node):'str#'+node.length;
+    if(typeof node==='number'||typeof node==='boolean')return String(node);
+    if(Array.isArray(node)){
+      if(node.length<=6)return '['+node.map(function(x){return shapeJspb(x,d+1);}).join(',')+']';
+      const items=[];
+      for(let i=0;i<node.length&&items.length<24;i++){
+        if(node[i]!==null&&node[i]!==undefined)items.push(i+':'+shapeJspb(node[i],d+1));
+      }
+      return '{#'+node.length+' '+items.join(',')+'}';
+    }
+    if(typeof node==='object'){
+      const ks=Object.keys(node).slice(0,12);
+      return '{'+ks.map(function(k){return k+':'+shapeJspb(node[k],d+1);}).join(',')+'}';
+    }
+    return typeof node;
+  }
+  function patchTranslationJspbSetup(node,depth){
+    const d=depth||0;if(d>6||!Array.isArray(node))return {changed:0,seen:0,voiceChanged:0,promptChanged:0};
+    if(typeof node[0]==='string'&&node[0].toLowerCase().indexOf(TRANSLATE_MODEL)>=0){
+      let changed=0,voiceChanged=0,promptChanged=0;
+      if(state.voiceName){
+        if(!Array.isArray(node[1]))node[1]=[];
+        const gc=node[1];
+        while(gc.length<=15)gc.push(null);
+        if(!Array.isArray(gc[15]))gc[15]=[];
+        const sc=gc[15];
+        if(!Array.isArray(sc[0]))sc[0]=[];
+        const vc=sc[0];
+        if(!Array.isArray(vc[0]))vc[0]=[];
+        const pvc=vc[0];
+        if(String(pvc[0]||'')!==state.voiceName){pvc[0]=state.voiceName;changed++;voiceChanged++;}
+      }
+      if(state.systemPrompt){
+        while(node.length<=2)node.push(null);
+        node[2]=[[[null,String(state.systemPrompt)]]];
+        state.instructionApplied=true;changed++;promptChanged++;
+      }
+      return {changed:changed,seen:1,voiceChanged:voiceChanged,promptChanged:promptChanged};
+    }
+    let changed=0,seen=0,voiceChanged=0,promptChanged=0;
+    for(let i=0;i<node.length;i++){
+      if(Array.isArray(node[i])){
+        const r=patchTranslationJspbSetup(node[i],d+1);
+        changed+=r.changed;seen+=r.seen;voiceChanged+=r.voiceChanged;promptChanged+=r.promptChanged;
+      }
+    }
+    return {changed:changed,seen:seen,voiceChanged:voiceChanged,promptChanged:promptChanged};
+  }
   function patchScreenDescriptionTree(node,depth){
     const d=depth||0;if(d>12||node==null||typeof node!=='object')return {changed:0,seen:0};let changed=0,seen=0;
     if(Array.isArray(node)){for(let i=0;i<node.length;i++){const r=patchScreenDescriptionTree(node[i],d+1);changed+=r.changed;seen+=r.seen;}return {changed:changed,seen:seen};}
@@ -180,7 +372,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
   function rewriteSetupBody(body){
     try{
       let params=null,asString=false;if(typeof body==='string'){params=new URLSearchParams(body);asString=true;}else if(body instanceof URLSearchParams){params=new URLSearchParams(body.toString());}else return body;
-      let anyChanged=false,modelRewrites=0,translationChanges=0,translationSeen=0,screenChanges=0,screenSeen=0,touched=false;const updates=[];
+      let anyChanged=false,modelRewrites=0,translationChanges=0,translationSeen=0,jspbVoiceChanges=0,jspbPromptChanges=0,beforeShape='',screenChanges=0,screenSeen=0,touched=false;const updates=[];
       params.forEach(function(value,key){
         const keyText=String(key);if(keyText.indexOf('req')!==0||keyText.indexOf('___data__')<0)return;if(String(value).indexOf('audio/pcm')>=0)return;
         let next=String(value),changed=false;
@@ -194,14 +386,31 @@ object AiStudioWebSessionR17ProductionBootstrap {
           try{const parsed=JSON.parse(next);const result=patchScreenDescriptionTree(parsed,0);screenChanges+=result.changed;screenSeen+=result.seen;if(result.seen>0){state.modelSeen=true;state.modelVerified=true;}if(result.changed>0){next=JSON.stringify(parsed);changed=true;}}catch(_){}
         }else if(!state.transcribeOnly&&next.toLowerCase().indexOf(TRANSLATE_MODEL)>=0){
           touched=true;state.translationGuardRequests++;
-          try{const parsed=JSON.parse(next);const result=patchTranslationTree(parsed,0);translationChanges+=result.changed;translationSeen+=result.seen;if(result.seen>0){state.translationConfigSeen=true;state.targetLanguageVerified=true;state.lastLanguageStrategy=result.changed>0?'named-config-rewrite':'named-config-already-correct';}if(result.changed>0){next=JSON.stringify(parsed);changed=true;}}catch(_){}
+          try{
+            const parsed=JSON.parse(next);
+            if(!beforeShape)beforeShape=shapeJspb(parsed,0).slice(0,900);
+            const result=patchTranslationTree(parsed,0);
+            translationChanges+=result.changed;translationSeen+=result.seen;
+            if(result.seen>0){
+              state.translationConfigSeen=true;state.targetLanguageVerified=true;
+              state.lastLanguageStrategy=result.changed>0?'named-config-rewrite':'named-config-already-correct';
+            }else if(Array.isArray(parsed)){
+              const jr=patchTranslationJspbSetup(parsed,0);
+              if(jr.changed>0){
+                translationChanges+=jr.changed;jspbVoiceChanges+=jr.voiceChanged;jspbPromptChanges+=jr.promptChanged;
+                next=JSON.stringify(parsed);changed=true;
+                state.lastLanguageStrategy='jspb-voice-prompt-rewrite';
+              }
+            }
+            if(result.changed>0){next=JSON.stringify(parsed);changed=true;}
+          }catch(_){}
         }
         if(changed){updates.push([key,next]);anyChanged=true;}
       });
       for(let i=0;i<updates.length;i++)params.set(updates[i][0],updates[i][1]);
       if(touched)state.modelGuardRequests++;if(modelRewrites>0){state.modelRewriteRequests++;state.modelRewriteCount+=modelRewrites;}if(translationChanges>0){state.targetLanguageRewriteRequests++;state.targetLanguageRewriteCount+=translationChanges;}
       if(state.screenDescription&&touched)diag('SCREEN_SETUP_GUARD',{targetModel:state.targetModel,modelVerified:state.modelVerified,screenSeen:screenSeen,screenChanges:screenChanges,promptChars:String(state.systemPrompt||'').length});
-      if(!state.screenDescription&&touched)diag('TRANSLATION_CONFIG_GUARD',{targetLanguageCode:state.targetLanguage,verified:state.targetLanguageVerified,configSeen:state.translationConfigSeen,rewriteCount:state.targetLanguageRewriteCount,strategy:state.lastLanguageStrategy});
+      if(!state.screenDescription&&touched)diag('TRANSLATION_CONFIG_GUARD',{targetLanguageCode:state.targetLanguage,verified:state.targetLanguageVerified,configSeen:state.translationConfigSeen,rewriteCount:state.targetLanguageRewriteCount,strategy:state.lastLanguageStrategy,voiceName:state.voiceName,jspbVoiceChanges:jspbVoiceChanges,jspbPromptChanges:jspbPromptChanges,instructionApplied:state.instructionApplied,promptChars:String(state.systemPrompt||'').length,beforeShape:beforeShape});
       if(touched||modelRewrites>0)diag('MODEL_REQUEST_GUARD',{targetModel:state.targetModel,verified:state.modelVerified,rewriteCount:state.modelRewriteCount,screenDescription:state.screenDescription});
       return anyChanged?(asString?params.toString():params):body;
     }catch(_){return body;}
@@ -281,7 +490,7 @@ object AiStudioWebSessionR17ProductionBootstrap {
       startScans:state.startScans,startCandidates:state.startCandidates,startAttempts:state.startAttempts,startAckTimeouts:state.startAckTimeouts,startStableScans:state.startStableScans,screenVideoWaitScans:state.screenVideoWaitScans,modelGuardInstalled:state.modelGuardInstalled,modelGuardRequests:state.modelGuardRequests,modelRewriteRequests:state.modelRewriteRequests,modelRewriteCount:state.modelRewriteCount,
       routeKind:state.routeKind,lastAction:state.lastAction,lastActionAgeMs:state.lastActionAt?Date.now()-state.lastActionAt:-1,lastTickAgeMs:state.lastTickAt?Date.now()-state.lastTickAt:-1};
   }
-  function resetAutomation(){state.startAttempts=0;state.startCandidates=0;state.startAckTimeouts=0;state.startStableScans=0;state.screenVideoWaitScans=0;state.lastStartSignature='';state.setupObserved=false;state.lastAction='';state.lastActionAt=0;state.stage='discover';state.lastBlocker='waiting-start';tick();return describe();}
+  function resetAutomation(){state.startAttempts=0;state.startCandidates=0;state.startAckTimeouts=0;state.startStableScans=0;state.screenVideoWaitScans=0;state.lastStartSignature='';state.setupObserved=false;state.lastAction='';state.lastActionAt=0;state.instructionApplied=false;state.instructionAttempts=0;state.instructionUiOpened=false;state.instructionAppliedAt=0;state.instructionCloseAttempted=false;state.instructionSkipped=false;state.stage='discover';state.lastBlocker='waiting-start';tick();return describe();}
 
   installModelGuard();installSyntheticGum();installOutputMute();
   window.__AIS_R17_PRODUCTION__={version:VERSION,configure:configure,setCarrierActive:setCarrierActive,describe:describe,resetAutomation:resetAutomation};

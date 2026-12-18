@@ -56,6 +56,7 @@ object AiStudioWebSessionR19ScreenVideoBridge {
     proactiveSyncAttempts:0,
     domHeartbeatsSent:0,
     domHeartbeatSkips:0,
+    domHeartbeatInProgress:false,
     lastNativeFrameSeq:0,
     framesQueued:0,
     framesDrawn:0,
@@ -188,12 +189,16 @@ object AiStudioWebSessionR19ScreenVideoBridge {
       const el=all[i];if(!visible(el))continue;
       const r=role(el),id=attr(el,'id'),cls=attr(el,'class'),testid=attr(el,'data-testid');
       const marker=(r+' '+id+' '+cls+' '+testid).toLowerCase();
-      const text=redact(el.textContent||attr(el,'aria-label')||'',900);if(!text||text.length<3)continue;
+      if(/\b(banner-and-app-container|app-container|sidenav|navigation)\b/.test(marker))continue;
+      const rawText=String(el.textContent||attr(el,'aria-label')||'').trim();
+      if(!rawText||rawText.length<3||rawText.length>420)continue;
+      const text=redact(rawText,420);if(!text||text.length<3)continue;
       const lower=text.toLowerCase();
+      if(lower.indexOf('skip to main content')>=0)continue;
       const errorWords=/\b(error|failed|failure|unavailable|unsupported|denied|blocked|permission|problem|could not|couldn't|cannot|can't|try again|something went wrong)\b|lỗi|thất bại|không thể|bị chặn|quyền/;
-      const errorContainer=r==='alert'||/error|snackbar|toast|alert|banner|notification/.test(marker);
+      const errorContainer=r==='alert'||/\b(error|snackbar|toast|alert|notification)\b|mat-mdc-snack-bar|mdc-snackbar|error-banner|alert-banner/.test(marker);
       if(errorContainer&&errorWords.test(lower)){
-        recordPageError('PAGE_ERROR_UI',text,{tag:tag(el),role:r||'none',id:safe(id,120),className:safe(cls,180),testId:safe(testid,160),rawChars:String(text).length});
+        recordPageError('PAGE_ERROR_UI',text,{tag:tag(el),role:r||'none',id:safe(id,120),className:safe(cls,180),testId:safe(testid,160),rawChars:rawText.length});
       }
     }
   }
@@ -788,6 +793,7 @@ object AiStudioWebSessionR19ScreenVideoBridge {
       state.frameRejectTooLarge++;diag('FRAME_REJECT',{call:call,nativeSeq:nseq,reason:'too-large',count:state.frameRejectTooLarge,chars:s.length});
       return {ok:false,error:'too-large',chars:s.length,call:call,nativeSeq:nseq};
     }
+    try{const d=window.__AIS_LIVE_DIRECT_ENGINE__;if(d&&typeof d.enqueueVideoBase64==='function')d.enqueueVideoBase64(s);}catch(_){}
     if(!ensureVideo()){
       state.frameRejectVideoUnavailable++;diag('FRAME_REJECT',{call:call,nativeSeq:nseq,reason:'video-track-unavailable',count:state.frameRejectVideoUnavailable});
       return {ok:false,error:'video-track-unavailable',call:call,nativeSeq:nseq};
@@ -879,7 +885,30 @@ object AiStudioWebSessionR19ScreenVideoBridge {
       return true;
     }catch(_){return false;}
   }
+  function findSubmitButton(all,bestTop){
+    let sendBtn=null,sendScore=-1,disabledBtn=null,disabledScore=-1;
+    for(let i=0;i<all.length;i++){
+      const el=all[i];if(!visible(el))continue;
+      const t=tag(el),r=role(el);
+      if(t!=='BUTTON'&&r!=='button')continue;
+      const label=(attr(el,'aria-label')+' '+safe(el.textContent||'',80)+' '+attr(el,'data-testid')+' '+attr(el,'class')).toLowerCase();
+      if(!/\b(send|submit|run)\b|arrow_upward|gửi/.test(label))continue;
+      if(/stop|cancel|close|delete|clear|mic|camera|screen|video|toggle run settings/.test(label))continue;
+      let s=20;
+      if(/\bsend\b|arrow_upward|gửi/.test(label))s+=40;
+      if(/\brun\b/.test(label))s+=35;
+      try{const rect=el.getBoundingClientRect();if(Math.abs(rect.top-bestTop)<200)s+=30;}catch(_){}
+      const isDisabled=!!el.disabled||attr(el,'aria-disabled')==='true';
+      if(!isDisabled){
+        if(s>sendScore){sendScore=s;sendBtn=el;}
+      }else{
+        if(s>disabledScore){disabledScore=s;disabledBtn=el;}
+      }
+    }
+    return {enabled:sendBtn,disabled:disabledBtn};
+  }
   function sendDomChatHeartbeat(text){
+    if(state.domHeartbeatInProgress)return {ok:false,reason:'in-progress'};
     try{
       const all=collectDeep().all;
       let best=null,bestScore=-1;
@@ -897,42 +926,41 @@ object AiStudioWebSessionR19ScreenVideoBridge {
         if(score>bestScore){bestScore=score;best=el;}
       }
       if(!best)return {ok:false,reason:'composer-not-found'};
-      if(state.domHeartbeatsSent===0&&state.domHeartbeatSkips===0){
-        const btns=[];
-        for(let i=0;i<all.length&&btns.length<12;i++){
-          const el=all[i];if(!visible(el))continue;
-          const t=tag(el),r=role(el);
-          if(t!=='BUTTON'&&r!=='button'&&r!=='switch'&&t!=='MAT-SLIDE-TOGGLE')continue;
-          const lbl=safe((attr(el,'aria-label')||'')+'|'+safe(el.textContent||'',40),60).trim();
-          if(lbl&&lbl!=='|')btns.push(t+':'+lbl);
-        }
-        diag('DOM_COMPOSER_PROBE',{tag:tag(best),ph:safe(attr(best,'placeholder'),60),aria:safe(attr(best,'aria-label'),60),cls:safe(attr(best,'class'),80),buttons:btns});
-      }
       if(!setNativeInputValue(best,String(text||'')))return {ok:false,reason:'set-value-failed'};
-      let sendBtn=null,sendScore=-1;
       let bestTop=0;try{bestTop=best.getBoundingClientRect().top;}catch(_){}
-      for(let i=0;i<all.length;i++){
-        const el=all[i];if(!visible(el))continue;
-        const t=tag(el),r=role(el);
-        if(t!=='BUTTON'&&r!=='button')continue;
-        if(el.disabled||attr(el,'aria-disabled')==='true')continue;
-        const label=(attr(el,'aria-label')+' '+safe(el.textContent||'',80)+' '+attr(el,'data-testid')+' '+attr(el,'class')).toLowerCase();
-        if(!/(send|submit|run)|arrow_upward|gửi/.test(label))continue;
-        if(/stop|cancel|close|delete|clear|mic|camera|screen|video/.test(label))continue;
-        let s=20;
-        if(/send|arrow_upward|gửi/.test(label))s+=40;
-        try{const rect=el.getBoundingClientRect();if(Math.abs(rect.top-bestTop)<160)s+=30;}catch(_){}
-        if(s>sendScore){sendScore=s;sendBtn=el;}
+      const immediate=findSubmitButton(all,bestTop);
+      if(immediate.enabled){
+        immediate.enabled.click();
+        return {ok:true,via:'run-button',tag:tag(best)};
       }
-      if(sendBtn){
-        sendBtn.click();
-        return {ok:true,via:'send-button',tag:tag(best)};
-      }
-      best.focus();
-      best.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true,composed:true}));
-      best.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true,composed:true}));
-      return {ok:true,via:'enter-key',tag:tag(best)};
-    }catch(e){return {ok:false,reason:safe(e&&e.message||'dom-heartbeat-error',120)};}
+      // Angular enables the Run button on a subsequent change-detection tick after the input event.
+      state.domHeartbeatInProgress=true;
+      let tries=0;
+      const poll=function(){
+        tries++;
+        try{
+          const snap=collectDeep().all;
+          const found=findSubmitButton(snap,bestTop);
+          if(found.enabled){
+            found.enabled.click();
+            state.domHeartbeatInProgress=false;
+            diag('DOM_HEARTBEAT_CLICKED',{via:'run-button-async',tries:tries,tag:tag(best)});
+            return;
+          }
+          if(tries<6){
+            setTimeout(poll,80);
+            return;
+          }
+          best.focus();
+          best.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true,composed:true}));
+          best.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true,composed:true}));
+          diag('DOM_HEARTBEAT_CLICKED',{via:'enter-key-fallback',tries:tries,hadDisabledBtn:!!found.disabled});
+        }catch(_){}
+        state.domHeartbeatInProgress=false;
+      };
+      setTimeout(poll,80);
+      return {ok:true,via:'run-button-pending',tag:tag(best)};
+    }catch(e){state.domHeartbeatInProgress=false;return {ok:false,reason:safe(e&&e.message||'dom-heartbeat-error',120)};}
   }
   function setProactiveVideo(enabled){
     state.proactiveVideo=enabled===true;

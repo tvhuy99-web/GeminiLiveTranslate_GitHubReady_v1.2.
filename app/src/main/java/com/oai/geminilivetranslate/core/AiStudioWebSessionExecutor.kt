@@ -95,6 +95,7 @@ class AiStudioWebSessionExecutor(
         val callback: (Result) -> Unit,
         var startedAt: Long,
         val completionValidator: ((String) -> Boolean)? = null,
+        val allowTextOnly: Boolean = false,
         var firstProgressAt: Long = 0L,
         var lastProgressAt: Long = 0L,
         var lastResponseChars: Int = 0,
@@ -386,8 +387,8 @@ class AiStudioWebSessionExecutor(
         item.callback(ok, detail)
     }
 
-    private fun prepareAttachmentPrompt(prompt: String, callback: (Boolean, String, Int) -> Unit) {
-        val expression = "JSON.stringify(window.__AIS_R11_SUBMIT_TARGET__&&window.__AIS_R11_SUBMIT_TARGET__.preparePromptIfAttachment?window.__AIS_R11_SUBMIT_TARGET__.preparePromptIfAttachment(${JSONObject.quote(prompt)}):({ok:false,error:'manual-prompt-preparer-not-installed'}))"
+    private fun prepareAttachmentPrompt(prompt: String, allowTextOnly: Boolean = false, callback: (Boolean, String, Int) -> Unit) {
+        val expression = "JSON.stringify(window.__AIS_R11_SUBMIT_TARGET__&&window.__AIS_R11_SUBMIT_TARGET__.preparePromptIfAttachment?window.__AIS_R11_SUBMIT_TARGET__.preparePromptIfAttachment(${JSONObject.quote(prompt)},$allowTextOnly):({ok:false,error:'manual-prompt-preparer-not-installed'}))"
         webView.evaluateJavascript(expression) { raw ->
             val decoded = decodeEvalValue(raw)
             val obj = runCatching { JSONObject(decoded) }.getOrNull()
@@ -402,6 +403,7 @@ class AiStudioWebSessionExecutor(
         callback: (Result) -> Unit,
         mode: String,
         completionValidator: ((String) -> Boolean)? = null,
+        allowTextOnly: Boolean = false,
     ): Pending {
         seq += 1
         val request = Pending(
@@ -409,6 +411,7 @@ class AiStudioWebSessionExecutor(
             callback = callback,
             startedAt = SystemClock.uptimeMillis(),
             completionValidator = completionValidator,
+            allowTextOnly = allowTextOnly,
         )
         pending = request
         setState(State.GENERATING, "request=${request.seq} mode=$mode")
@@ -421,6 +424,7 @@ class AiStudioWebSessionExecutor(
         prompt: String,
         onPartial: ((String) -> Unit)? = null,
         completionValidator: ((String) -> Boolean)? = null,
+        allowTextOnly: Boolean = false,
         callback: (Result) -> Unit,
     ): Boolean {
         if (destroyed || !pageFinished || state != State.READY || pending != null || prompt.isBlank()) {
@@ -429,7 +433,7 @@ class AiStudioWebSessionExecutor(
         }
         attachmentPartialCallback = onPartial
         attachmentPartialLastText = ""
-        prepareAttachmentPrompt(prompt) { ok, detail, _ ->
+        prepareAttachmentPrompt(prompt, allowTextOnly) { ok, detail, _ ->
             if (!ok) {
                 clearAttachmentPartial()
                 callback(Result(ok = false, error = "PROMPT_PREPARE_FAILED", phase = detail.take(500)))
@@ -437,8 +441,9 @@ class AiStudioWebSessionExecutor(
             }
             val request = beginPreparedAttachmentRequest(
                 callback = callback,
-                mode = "attachment-native-only",
+                mode = if (allowTextOnly) "text-native-only" else "attachment-native-only",
                 completionValidator = completionValidator,
+                allowTextOnly = allowTextOnly,
             )
             events?.onLog("R19_NATIVE_FILE_SUBMIT_ARMED", "seq=${request.seq} promptChars=${prompt.length}")
             events?.onLog("R23_VIDEO_AUTO_SUBMIT_POLICY", "seq=${request.seq} nativeHitTest=true cachedPreparedTarget=true programmaticFallback=true")
@@ -766,7 +771,8 @@ class AiStudioWebSessionExecutor(
     ) {
         if (pending?.seq != requestSeq) return
         events?.onLog("R12_NATIVE_SUBMIT_START", "seq=$requestSeq reason=$reason attempt=${attempt + 1}")
-        val expression = "JSON.stringify(window.__AIS_R11_SUBMIT_TARGET__ ? window.__AIS_R11_SUBMIT_TARGET__.nativeTargetIfAttachment() : ({ok:false,error:'native-submit-target-not-installed'}))"
+        val allowTextOnly = pending?.allowTextOnly == true
+        val expression = "JSON.stringify(window.__AIS_R11_SUBMIT_TARGET__ ? window.__AIS_R11_SUBMIT_TARGET__.nativeTargetIfAttachment($allowTextOnly) : ({ok:false,error:'native-submit-target-not-installed'}))"
         webView.evaluateJavascript(expression) { raw ->
             if (pending?.seq != requestSeq) return@evaluateJavascript
             val decoded = decodeEvalValue(raw)
@@ -818,7 +824,8 @@ class AiStudioWebSessionExecutor(
     private fun tryProgrammaticAttachmentFallback(requestSeq: Int, reason: String) {
         if (pending?.seq != requestSeq) return
         events?.onLog("R12_LEGACY_FALLBACK_START", "seq=$requestSeq reason=$reason")
-        val expression = "JSON.stringify(window.__AIS_R11_SUBMIT_TARGET__ ? window.__AIS_R11_SUBMIT_TARGET__.submitIfAttachment() : ({ok:false,error:'submit-target-not-installed'}))"
+        val allowTextOnly = pending?.allowTextOnly == true
+        val expression = "JSON.stringify(window.__AIS_R11_SUBMIT_TARGET__ ? window.__AIS_R11_SUBMIT_TARGET__.submitIfAttachment($allowTextOnly) : ({ok:false,error:'submit-target-not-installed'}))"
         webView.evaluateJavascript(expression) { raw ->
             if (pending?.seq != requestSeq) return@evaluateJavascript
             val decoded = decodeEvalValue(raw)

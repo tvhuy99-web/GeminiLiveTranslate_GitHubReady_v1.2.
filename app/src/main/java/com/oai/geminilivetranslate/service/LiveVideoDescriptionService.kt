@@ -31,7 +31,6 @@ import com.oai.geminilivetranslate.core.AppPreferences
 import com.oai.geminilivetranslate.core.LanguageCatalog
 import com.oai.geminilivetranslate.core.SessionLogger
 import com.oai.geminilivetranslate.network.GeminiApiErrorClassifier
-import com.oai.geminilivetranslate.network.GeminiLiveDuplexScreenClient
 import com.oai.geminilivetranslate.network.ScreenDescriptionLiveClient
 import com.oai.geminilivetranslate.video.CameraFrameCapture
 import com.oai.geminilivetranslate.video.ScreenFrameCapture
@@ -522,7 +521,9 @@ class LiveVideoDescriptionService : Service() {
         }
         micRecord = recorder
         recorder.startRecording()
-        val emitSilenceWhenIdle = activeModelName == GeminiLiveDuplexScreenClient.MODEL
+        // Always stream pure digital silence when suppressed so Gemini Live's server-side VAD
+        // and proactiveVideo clock receive clean silence for end-of-speech detection without echo.
+        val emitSilenceWhenIdle = true
         val thread = Thread({
             // Read 20 ms (640 bytes @ 16 kHz) for low-latency AEC3/VAD and batch up to 100 ms on wire
             val chunk = ByteArray(640)

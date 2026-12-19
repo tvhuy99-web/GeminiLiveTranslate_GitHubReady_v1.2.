@@ -70,7 +70,7 @@ internal class MicAudioSource(
                                 val decision = voiceProcessor.processCapturePcm16k(
                                     pcm16kMono = pcm,
                                     length = pcm.size,
-                                    emitSilenceWhenIdle = false,
+                                    emitSilenceWhenIdle = true,
                                 )
                                 decision.pcm16kToSend?.let { payload ->
                                     sendBuf.write(payload)

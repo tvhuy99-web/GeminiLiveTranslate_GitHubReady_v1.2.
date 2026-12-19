@@ -1,5 +1,7 @@
 package com.oai.geminilivetranslate.ui
 
+import com.oai.geminilivetranslate.aistudio.AiStudioEndpoints
+
 import android.app.AlertDialog
 import android.text.InputFilter
 import android.text.InputType
@@ -357,7 +359,7 @@ object VoiceAndContextDialog {
         fun currentAiStudioModel(): String = if (liveScreenDescription) {
             selectedLiveModel
         } else {
-            AiStudioWebSessionR17ProductionBootstrap.TRANSLATE_MODEL
+            AiStudioEndpoints.TRANSLATE_MODEL
         }
 
         fun loadVoicesFor(languageCode: String) {

@@ -35,6 +35,7 @@ class StreamingPcmPlayer(
     private val logger: SessionLogger? = null,
     private val diagnosticName: String = "PcmPlayer",
     private val burstPrimingBytes: Int = 0,
+    private val onPlaybackPcmWritten: ((data: ByteArray, offset: Int, length: Int, delayMs: Int) -> Unit)? = null,
 ) {
     data class PlaybackStats(
         val droppedChunks: Long,
@@ -72,6 +73,7 @@ class StreamingPcmPlayer(
     @Volatile private var ringThread: Thread? = null
 
     private val paused = AtomicBoolean(false)
+    private val flushing = AtomicBoolean(false)
     private val pauseLock = Any()
     private val pausedBacklog = ArrayDeque<ByteArray>()
     private var pausedBacklogBytes = 0L
@@ -281,7 +283,7 @@ class StreamingPcmPlayer(
             val planner = originalDeadlineQueue
             val before = planner?.stats()
             val removed = planner?.clear() ?: 0
-            runCatching { track?.flush() }
+            flushAudioTrackHardware()
             logger?.log(
                 2,
                 diagnosticName,
@@ -300,7 +302,7 @@ class StreamingPcmPlayer(
                 ringStartedAt = 0L
                 ringLock.notifyAll()
             }
-            runCatching { track?.flush() }
+            flushAudioTrackHardware()
             logger?.log(2, diagnosticName, "Xả ring buffer bytes=$droppedBytes")
             return
         }
@@ -312,8 +314,23 @@ class StreamingPcmPlayer(
             pausedBacklog.clear()
             pausedBacklogBytes = 0L
         }
-        runCatching { track?.flush() }
+        flushAudioTrackHardware()
         logger?.log(2, diagnosticName, "Xả output queue removed=$removed pausedRemoved=$pausedRemoved")
+    }
+
+    private fun flushAudioTrackHardware() {
+        val current = track ?: return
+        flushing.set(true)
+        try {
+            runCatching {
+                val shouldResume = !paused.get() && current.playState == AudioTrack.PLAYSTATE_PLAYING
+                if (shouldResume) current.pause()
+                current.flush()
+                if (shouldResume && !paused.get()) current.play()
+            }
+        } finally {
+            flushing.set(false)
+        }
     }
 
     fun stats(): PlaybackStats = synchronized(pauseLock) {
@@ -508,11 +525,12 @@ class StreamingPcmPlayer(
             }
             val written = audioTrack.write(data, offset, length - offset, AudioTrack.WRITE_BLOCKING)
             if (written <= 0) {
-                if (!ringClosed) {
+                if (!ringClosed && !(written == 0 && flushing.get())) {
                     logger?.log(0, diagnosticName, "AudioTrack.write thất bại code=$written remaining=${length - offset}")
                 }
                 return
             }
+            onPlaybackPcmWritten?.invoke(data, offset, written, estimateHardwareDelayMs(audioTrack))
             offset += written
             writtenBytes.addAndGet(written.toLong())
         }
@@ -602,9 +620,16 @@ class StreamingPcmPlayer(
                 logger?.log(0, diagnosticName, "AudioTrack.write thất bại code=$written remaining=${data.size - offset}")
                 return
             }
+            onPlaybackPcmWritten?.invoke(data, offset, written, estimateHardwareDelayMs(audioTrack))
             offset += written
             writtenBytes.addAndGet(written.toLong())
         }
+    }
+
+    private fun estimateHardwareDelayMs(audioTrack: AudioTrack): Int {
+        val frames = audioTrack.bufferSizeInFrames
+        if (frames <= 0 || sampleRate <= 0) return 100
+        return ((frames * 1000L) / sampleRate).toInt().coerceIn(20, 350)
     }
 
     private fun applyPlaybackSpeed(audioTrack: AudioTrack, speed: Float) {

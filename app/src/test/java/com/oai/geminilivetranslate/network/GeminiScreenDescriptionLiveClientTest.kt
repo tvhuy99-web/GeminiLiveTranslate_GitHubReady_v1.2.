@@ -192,4 +192,22 @@ class GeminiScreenDescriptionLiveClientTest {
         assertFalse(proactivePrompt.lowercase().contains("heartbeat"))
         assertTrue(heartbeatPrompt.lowercase().contains("heartbeat"))
     }
+
+    @Test
+    fun micEnabledAddsRealtimeInputConfigWithLowSensitivityVad() {
+        val setup = JSONObject(
+            GeminiScreenDescriptionLiveClient.createSetupMessage(
+                outputLanguage = "Tiếng Việt (vi)",
+                micEnabled = true,
+            ),
+        ).getJSONObject("setup")
+
+        val realtimeInputConfig = setup.getJSONObject("realtimeInputConfig")
+        assertEquals("START_OF_ACTIVITY_INTERRUPTS", realtimeInputConfig.getString("activityHandling"))
+        val vad = realtimeInputConfig.getJSONObject("automaticActivityDetection")
+        assertEquals("START_SENSITIVITY_LOW", vad.getString("startOfSpeechSensitivity"))
+        assertEquals("END_SENSITIVITY_LOW", vad.getString("endOfSpeechSensitivity"))
+        assertEquals(120, vad.getInt("prefixPaddingMs"))
+        assertEquals(500, vad.getInt("silenceDurationMs"))
+    }
 }

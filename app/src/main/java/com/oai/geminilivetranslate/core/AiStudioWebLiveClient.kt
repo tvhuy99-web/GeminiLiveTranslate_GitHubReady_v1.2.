@@ -4,10 +4,10 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import android.webkit.WebView
-import com.oai.geminilivetranslate.ui.AiStudioWebSessionR14DirectLiveEngine
+import com.oai.geminilivetranslate.aistudio.AiStudioEndpoints
+import com.oai.geminilivetranslate.aistudio.AiStudioWebViewFactory
 import org.json.JSONArray
 import org.json.JSONObject
-import org.json.JSONTokener
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -46,7 +46,7 @@ class AiStudioWebLiveClient(
     private val pumpScheduled = AtomicBoolean(false)
     private val localQueue = ConcurrentLinkedQueue<String>()
     private val localQueueSize = AtomicInteger(0)
-    private val framer = PcmFramer(AiStudioWebSessionR14DirectLiveEngine.FRAME_BYTES)
+    private val framer = PcmFramer(AiStudioEndpoints.LIVE_PCM_FRAME_BYTES)
 
     private val pcmBytesReceived = AtomicLong(0L)
     private val framesCreated = AtomicLong(0L)
@@ -171,25 +171,6 @@ class AiStudioWebLiveClient(
         }
     }
 
-    fun requestEngineSnapshot(callback: (Stats) -> Unit = {}) {
-        if (closed.get()) {
-            callback(stats())
-            return
-        }
-        webView.post {
-            if (closed.get()) {
-                callback(stats())
-                return@post
-            }
-            webView.evaluateJavascript(
-                "JSON.stringify(window.__AIS_LIVE_DIRECT_ENGINE__?window.__AIS_LIVE_DIRECT_ENGINE__.describe():({ok:false,error:'r14-engine-not-installed'}))",
-            ) { raw ->
-                lastEngineState = decodeEvalValue(raw)
-                callback(stats())
-            }
-        }
-    }
-
     fun stats(): Stats = Stats(
         armed = armed.get(),
         localQueueFrames = localQueueSize.get(),
@@ -274,15 +255,7 @@ class AiStudioWebLiveClient(
         lastEngineState = ""
     }
 
-    private fun decodeEvalValue(raw: String?): String {
-        if (raw.isNullOrBlank() || raw == "null") return ""
-        return runCatching {
-            when (val first = JSONTokener(raw).nextValue()) {
-                is String -> first
-                else -> first.toString()
-            }
-        }.getOrElse { raw }
-    }
+    private fun decodeEvalValue(raw: String?): String = AiStudioWebViewFactory.decodeEvalValue(raw)
 
     private fun safe(value: String, max: Int): String = value
         .replace('\u0000', ' ')

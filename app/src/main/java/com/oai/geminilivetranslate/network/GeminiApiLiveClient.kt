@@ -4,7 +4,6 @@ import android.os.SystemClock
 import android.util.Base64
 import com.oai.geminilivetranslate.core.SessionLogger
 import okhttp3.HttpUrl
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -47,7 +46,7 @@ internal class GeminiApiLiveClient(
 
     @Volatile private var lastServerContentShape = ""
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = SharedHttpClient.newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
@@ -147,8 +146,6 @@ internal class GeminiApiLiveClient(
             "Đóng API parser server=${stats.serverContentEvents} inputText=${stats.inputTranscriptEvents} outputObjects=${stats.outputTranscriptionObjects} outputText=${stats.outputTextEvents} modelText=${stats.modelTextEvents} dispatch=${stats.textDispatchEvents} audioChunks=${stats.audioChunks} audioBytes=${stats.audioBytes} turns=${stats.turnCompleteEvents}",
         )
         if (graceful) current?.close(1000, "client stop") else current?.cancel()
-        httpClient.dispatcher.executorService.shutdown()
-        httpClient.connectionPool.evictAll()
     }
 
     private fun sendRealtimePayload(payload: String): GeminiLiveClient.SendResult {

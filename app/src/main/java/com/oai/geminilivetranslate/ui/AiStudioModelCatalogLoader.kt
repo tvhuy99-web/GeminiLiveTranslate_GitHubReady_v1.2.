@@ -4,22 +4,18 @@ import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.appcompat.app.AppCompatActivity
-import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
+import com.oai.geminilivetranslate.aistudio.AiStudioEndpoints
+import com.oai.geminilivetranslate.aistudio.AiStudioScriptCatalog
+import com.oai.geminilivetranslate.aistudio.AiStudioScriptLoader
+import com.oai.geminilivetranslate.aistudio.AiStudioWebViewFactory
 import com.oai.geminilivetranslate.core.SessionLogger
 import org.json.JSONObject
-import org.json.JSONTokener
 
 
 internal class AiStudioModelCatalogLoader(
@@ -39,60 +35,26 @@ internal class AiStudioModelCatalogLoader(
         }
         cancel()
         callback = onDone
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+        val view = WebView(activity)
+        AiStudioWebViewFactory.configureCatalogProbe(view)
+        if (!AiStudioScriptLoader.installDocumentStartAssets(
+                view,
+                activity,
+                listOf(AiStudioScriptCatalog.BATCH_MODEL_AND_ATTACHMENT_SUPPORT),
+            )
+        ) {
+            view.destroy()
             finish(emptyList(), "DOCUMENT_START_SCRIPT unsupported")
             return
         }
-
-        val root = activity.findViewById<ViewGroup>(android.R.id.content)
-        if (root == null) {
+        val container = AiStudioWebViewFactory.attachOffscreenToActivity(activity, view)
+        if (container == null) {
+            view.destroy()
             finish(emptyList(), "no activity content root")
             return
         }
-
-        val view = WebView(activity)
         webView = view
-        view.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
-            cacheMode = WebSettings.LOAD_DEFAULT
-            loadsImagesAutomatically = false
-            mediaPlaybackRequiresUserGesture = true
-            allowFileAccess = false
-            allowContentAccess = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-        }
-        CookieManager.getInstance().apply {
-            setAcceptCookie(true)
-            setAcceptThirdPartyCookies(view, true)
-        }
-        WebViewCompat.addDocumentStartJavaScript(
-            view,
-            AiStudioWebSessionR11Support.DOCUMENT_START,
-            setOf(AI_STUDIO_ORIGIN),
-        )
-
-        val container = FrameLayout(activity).apply {
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            isFocusable = false
-            isFocusableInTouchMode = false
-        }
         host = container
-        val screenHeight = activity.resources.displayMetrics.heightPixels.coerceAtLeast(800)
-        container.addView(
-            view,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                screenHeight,
-                Gravity.BOTTOM,
-            ),
-        )
-        root.addView(
-            container,
-            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, screenHeight),
-        )
-        container.translationY = (screenHeight * 2).toFloat()
 
         view.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -196,29 +158,15 @@ internal class AiStudioModelCatalogLoader(
         webView = null
         host = null
         discoveryStarted = false
-        runCatching { view?.stopLoading() }
-        runCatching { (view?.parent as? ViewGroup)?.removeView(view) }
-        runCatching { (container?.parent as? ViewGroup)?.removeView(container) }
-        runCatching { view?.destroy() }
+        AiStudioWebViewFactory.detachOffscreenAndDestroy(container, view)
     }
 
-    private fun decodeEvalValue(raw: String?): String {
-        if (raw.isNullOrBlank() || raw == "null") return ""
-        return runCatching {
-            when (val first = JSONTokener(raw).nextValue()) {
-                is String -> first
-                else -> first.toString()
-            }
-        }.getOrElse { raw }
-    }
+    private fun decodeEvalValue(raw: String?): String = AiStudioWebViewFactory.decodeEvalValue(raw)
 
-    private fun safeHost(raw: String?): String = runCatching {
-        android.net.Uri.parse(raw.orEmpty()).host.orEmpty().lowercase()
-    }.getOrDefault("")
+    private fun safeHost(raw: String?): String = AiStudioEndpoints.safeHost(raw)
 
     companion object {
-        private const val AI_STUDIO_ORIGIN = "https://aistudio.google.com"
-        private const val AI_STUDIO_MODELS_URL = "https://aistudio.google.com/u/0/prompts/new_chat"
+        private const val AI_STUDIO_MODELS_URL = AiStudioEndpoints.NEW_CHAT_URL
         private const val TIMEOUT_MS = 15_000L
         private const val MAX_SCANS = 5
         private const val MIN_WEB_MODELS = 2

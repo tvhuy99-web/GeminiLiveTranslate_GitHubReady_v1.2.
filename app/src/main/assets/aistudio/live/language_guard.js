@@ -1,11 +1,3 @@
-package com.oai.geminilivetranslate.ui
-
-
-object AiStudioWebSessionR18LanguageGuard {
-    const val VERSION = "2026-09-03-r18.3a-network-language-guard"
-    const val TARGET_MODEL = "gemini-4-live-translate"
-
-    val DOCUMENT_START: String = """
 (function(){
   'use strict';
   if(window.__AIS_R183_LANGUAGE__&&window.__AIS_R183_LANGUAGE__.version){return;}
@@ -309,5 +301,3 @@ object AiStudioWebSessionR18LanguageGuard {
   install();
   bridge('ENGINE_INSTALLED',{version:VERSION,targetLanguageCode:state.targetLanguage,targetModel:TARGET_MODEL});
 })();
-""".trimIndent()
-}

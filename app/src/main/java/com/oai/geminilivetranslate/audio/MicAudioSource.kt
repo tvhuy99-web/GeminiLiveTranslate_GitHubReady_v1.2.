@@ -13,9 +13,10 @@ import androidx.core.content.ContextCompat
 import com.oai.geminilivetranslate.core.SessionLogger
 import java.util.concurrent.atomic.AtomicBoolean
 
-class MicAudioSource(
+internal class MicAudioSource(
     private val context: Context,
     private val logger: SessionLogger? = null,
+    private val voiceProcessor: FullDuplexVoiceProcessor? = null,
 ) : AudioSource {
     private data class CaptureConfig(val sampleRate: Int, val channelMask: Int, val channels: Int)
 
@@ -35,10 +36,21 @@ class MicAudioSource(
             logger?.log(2, "Microphone", "Khởi tạo AudioRecord sampleRate=${config.sampleRate} channels=${config.channels} bufferBytes=${audioRecord.bufferSizeInFrames * config.channels * 2}")
             enableEffects(audioRecord.audioSessionId)
             val converter = StreamingPcmConverter(config.sampleRate, config.channels)
-            val chunkBytes = (config.sampleRate * config.channels * 2 / 10).coerceAtLeast(3_200)
+            val useFullDuplex = voiceProcessor != null
+            val chunkBytes = if (useFullDuplex) {
+                (config.sampleRate * config.channels * 2 / 50).coerceAtLeast(640)
+            } else {
+                (config.sampleRate * config.channels * 2 / 10).coerceAtLeast(3_200)
+            }
             val buffer = ByteArray(chunkBytes)
+            val sendBuf = java.io.ByteArrayOutputStream(3_200)
             audioRecord.startRecording()
-            logger?.log(2, "Microphone", "Bắt đầu thu sessionId=${audioRecord.audioSessionId} aec=${echoCanceler?.enabled == true} ns=${noiseSuppressor?.enabled == true}")
+            logger?.log(
+                2,
+                "Microphone",
+                "Bắt đầu thu sessionId=${audioRecord.audioSessionId} aec3=${voiceProcessor?.isAec3Active == true} " +
+                    "sileroVad=${voiceProcessor?.isVadActive == true} hwAec=${echoCanceler?.enabled == true} ns=${noiseSuppressor?.enabled == true}",
+            )
             while (!stopped.get()) {
                 if (paused.get()) {
                     Thread.sleep(50)
@@ -46,13 +58,36 @@ class MicAudioSource(
                 }
                 if (discardBufferedOnResume.getAndSet(false)) {
                     converter.reset()
+                    sendBuf.reset()
                     drainBufferedAudio(audioRecord, buffer)
                 }
                 val read = audioRecord.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
                 when {
                     read > 0 -> {
                         val pcm = converter.process(buffer, read)
-                        if (pcm.isNotEmpty()) listener.onPcm16Mono16k(pcm)
+                        if (pcm.isNotEmpty()) {
+                            if (voiceProcessor != null) {
+                                val decision = voiceProcessor.processCapturePcm16k(
+                                    pcm16kMono = pcm,
+                                    length = pcm.size,
+                                    emitSilenceWhenIdle = true,
+                                )
+                                decision.pcm16kToSend?.let { payload ->
+                                    sendBuf.write(payload)
+                                    if (sendBuf.size() >= 3_200 || decision.speechJustStarted || decision.speechJustEnded) {
+                                        listener.onPcm16Mono16k(sendBuf.toByteArray())
+                                        sendBuf.reset()
+                                    }
+                                } ?: run {
+                                    if (sendBuf.size() > 0) {
+                                        listener.onPcm16Mono16k(sendBuf.toByteArray())
+                                        sendBuf.reset()
+                                    }
+                                }
+                            } else {
+                                listener.onPcm16Mono16k(pcm)
+                            }
+                        }
                     }
                     read == AudioRecord.ERROR_DEAD_OBJECT -> error("Microphone đã mất kết nối")
                     read < 0 -> error("Lỗi đọc microphone: $read")
@@ -135,7 +170,7 @@ class MicAudioSource(
     }
 
     private fun enableEffects(sessionId: Int) {
-        if (AcousticEchoCanceler.isAvailable()) {
+        if (voiceProcessor?.isAec3Active != true && AcousticEchoCanceler.isAvailable()) {
             echoCanceler = runCatching { AcousticEchoCanceler.create(sessionId)?.apply { enabled = true } }.getOrNull()
         }
         if (NoiseSuppressor.isAvailable()) {

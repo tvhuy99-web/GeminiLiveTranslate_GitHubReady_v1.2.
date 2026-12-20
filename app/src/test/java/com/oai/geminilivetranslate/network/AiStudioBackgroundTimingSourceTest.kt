@@ -24,8 +24,10 @@ class AiStudioBackgroundTimingSourceTest {
     @Test
     fun realtimeAiStudioModesProtectWebViewAndSuppressBackgroundStaleTimeouts() {
         val live = source("src/main/java/com/oai/geminilivetranslate/network/AiStudioWebRealtimeClient.kt")
+        val factory = source("src/main/java/com/oai/geminilivetranslate/aistudio/AiStudioWebViewFactory.kt")
         assertTrue(live.contains("2026-09-18-production-ai-studio-live-r9-camera-ready-gate"))
-        assertTrue(live.contains("RENDERER_PRIORITY_IMPORTANT"))
+        assertTrue(live.contains("AiStudioWebViewFactory.configureInteractiveSession"))
+        assertTrue(factory.contains("RENDERER_PRIORITY_IMPORTANT"))
         assertTrue(live.contains("R38_LIVE_WEBVIEW_BACKGROUND_POLICY"))
         assertTrue(live.contains("R38_LIVE_BACKGROUND_DEFER"))
         assertTrue(live.contains("R38_LIVE_SCHEDULER_GAP"))

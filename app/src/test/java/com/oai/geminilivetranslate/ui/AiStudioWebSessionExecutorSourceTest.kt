@@ -12,8 +12,10 @@ class AiStudioWebSessionExecutorSourceTest {
     @Test
     fun executorContainsOnlyCurrentVideoAndDedicatedSttGenerationPaths() {
         val executor = source("src/main/java/com/oai/geminilivetranslate/core/AiStudioWebSessionExecutor.kt")
+        val factory = source("src/main/java/com/oai/geminilivetranslate/aistudio/AiStudioWebViewFactory.kt")
         assertTrue(executor.contains("2026-09-06-web-session-r12.11-background-resync"))
-        assertTrue(executor.contains("RENDERER_PRIORITY_IMPORTANT"))
+        assertTrue(executor.contains("AiStudioWebViewFactory.configureInteractiveSession"))
+        assertTrue(factory.contains("RENDERER_PRIORITY_IMPORTANT"))
         assertTrue(executor.contains("R37_WEBVIEW_BACKGROUND_POLICY"))
         assertTrue(executor.contains("R38_WATCHDOG_BACKGROUND_DEFER"))
         assertTrue(executor.contains("R38_WATCHDOG_SCHEDULER_GAP"))
@@ -35,9 +37,9 @@ class AiStudioWebSessionExecutorSourceTest {
 
     @Test
     fun retainedWebScriptsExposeOnlyCurrentAttachmentSubmitAndDiscoveryApis() {
-        val requestFix = source("src/main/java/com/oai/geminilivetranslate/ui/AiStudioWebSessionR11RequestFix.kt")
-        val submitFix = source("src/main/java/com/oai/geminilivetranslate/ui/AiStudioWebSessionR11SubmitTargetFix.kt")
-        val discovery = source("src/main/java/com/oai/geminilivetranslate/ui/AiStudioWebSessionAdaptiveRuntime.kt")
+        val requestFix = source("src/main/assets/aistudio/batch/attachment_request_fix.js")
+        val submitFix = source("src/main/assets/aistudio/batch/attachment_submit_fix.js")
+        val discovery = source("src/main/assets/aistudio/batch/input_discovery.js")
         assertTrue(requestFix.contains("2026-09-05-web-session-r11.15-video-attachment"))
         assertTrue(requestFix.contains("attachmentEvidence"))
         assertTrue(requestFix.contains("R20_ATTACHMENT_PAYLOAD_START"))

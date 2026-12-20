@@ -1,10 +1,3 @@
-package com.oai.geminilivetranslate.ui
-
-
-object AiStudioWebSessionR16LiveOutputEngine {
-    const val VERSION = "2026-09-18-web-session-r16.3-postsetup-heartbeat"
-
-    val DOCUMENT_START = """
 (function(){
   'use strict';
   if(window.__AIS_LIVE_OUTPUT_ENGINE__&&window.__AIS_LIVE_OUTPUT_ENGINE__.version){return;}
@@ -414,5 +407,3 @@ object AiStudioWebSessionR16LiveOutputEngine {
   window.__AIS_LIVE_OUTPUT_ENGINE__={version:VERSION,describe:describe,reset:reset};
   diag('ENGINE_INSTALLED',{version:VERSION,host:safeUrl(location.href).host});
 })();
-    """.trimIndent()
-}

@@ -11,7 +11,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Base64
-import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
@@ -19,23 +18,19 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.core.content.ContextCompat
-import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.oai.geminilivetranslate.GeminiTranslateApp
+import com.oai.geminilivetranslate.aistudio.AiStudioEndpoints
+import com.oai.geminilivetranslate.aistudio.AiStudioScriptCatalog
+import com.oai.geminilivetranslate.aistudio.AiStudioScriptLoader
+import com.oai.geminilivetranslate.aistudio.AiStudioWebViewFactory
 import com.oai.geminilivetranslate.core.AiStudioWebLiveClient
 import com.oai.geminilivetranslate.core.AiStudioWebLiveOutputBridge
 import com.oai.geminilivetranslate.core.SessionLogger
-import com.oai.geminilivetranslate.ui.AiStudioWebSessionR14DirectLiveEngine
-import com.oai.geminilivetranslate.ui.AiStudioWebSessionR16LiveOutputEngine
-import com.oai.geminilivetranslate.ui.AiStudioWebSessionR17ProductionBootstrap
-import com.oai.geminilivetranslate.ui.AiStudioWebSessionR18LanguageGuard
-import com.oai.geminilivetranslate.ui.AiStudioWebSessionR19ScreenVideoBridge
 import org.json.JSONObject
-import org.json.JSONTokener
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -48,7 +43,7 @@ internal class AiStudioWebRealtimeClient(
     private val listener: GeminiLiveClient.Listener,
     private val maxQueuedWireBytes: Long,
     private val screenDescription: Boolean = false,
-    private val screenDescriptionModel: String = AiStudioWebSessionR17ProductionBootstrap.SCREEN_DESCRIPTION_MODEL,
+    private val screenDescriptionModel: String = AiStudioEndpoints.SCREEN_DESCRIPTION_MODEL,
     private val screenDescriptionPrompt: String? = null,
     private val voiceName: String? = null,
     private val translateSystemInstruction: String? = null,
@@ -123,7 +118,7 @@ internal class AiStudioWebRealtimeClient(
         logger.log(
             2,
             "AiStudioLive",
-            "CONNECT hidden=false debugVisible=true isolatedLiveHost=true operation=$operationMode model=${targetLiveModel()} target=$targetLanguage bootstrap=${AiStudioWebSessionR17ProductionBootstrap.VERSION} languageGuard=${AiStudioWebSessionR18LanguageGuard.VERSION}",
+            "CONNECT hidden=false debugVisible=true isolatedLiveHost=true operation=$operationMode model=${targetLiveModel()} target=$targetLanguage bootstrap=${AiStudioScriptCatalog.VERSION_PRODUCTION_BOOTSTRAP} languageGuard=${AiStudioScriptCatalog.VERSION_LANGUAGE_GUARD}",
         )
         main.post { startOnMain() }
     }
@@ -328,36 +323,13 @@ internal class AiStudioWebRealtimeClient(
         created.addJavascriptInterface(AiStudioNativeTapController(created, logger), NATIVE_TAP_BRIDGE_NAME)
         AiStudioDebugWebViewHost.attach(created, logger)
 
-        WebViewCompat.addDocumentStartJavaScript(
-            created,
-            AiStudioNativeTapDocumentStart.DOCUMENT_START,
-            setOf(AI_STUDIO_ORIGIN),
-        )
-        WebViewCompat.addDocumentStartJavaScript(
-            created,
-            AiStudioWebSessionR14DirectLiveEngine.DOCUMENT_START,
-            setOf(AI_STUDIO_ORIGIN),
-        )
-        WebViewCompat.addDocumentStartJavaScript(
-            created,
-            AiStudioWebSessionR16LiveOutputEngine.DOCUMENT_START,
-            setOf(AI_STUDIO_ORIGIN),
-        )
-        WebViewCompat.addDocumentStartJavaScript(
-            created,
-            AiStudioWebSessionR18LanguageGuard.DOCUMENT_START,
-            setOf(AI_STUDIO_ORIGIN),
-        )
-        WebViewCompat.addDocumentStartJavaScript(
-            created,
-            AiStudioWebSessionR17ProductionBootstrap.DOCUMENT_START,
-            setOf(AI_STUDIO_ORIGIN),
-        )
-        WebViewCompat.addDocumentStartJavaScript(
-            created,
-            AiStudioWebSessionR19ScreenVideoBridge.DOCUMENT_START,
-            setOf(AI_STUDIO_ORIGIN),
-        )
+        val liveScripts = buildList {
+            add(AiStudioScriptLoader.loadLiveGuardWithForensics(appContext))
+            for (path in AiStudioScriptCatalog.LIVE_CORE_DOCUMENT_START_SCRIPTS) {
+                add(AiStudioScriptLoader.load(appContext, path))
+            }
+        }
+        AiStudioScriptLoader.installDocumentStartRawScripts(created, liveScripts, setOf(AiStudioEndpoints.ORIGIN))
 
         inputClient = AiStudioWebLiveClient(created) { name, detail ->
             when (name) {
@@ -444,32 +416,12 @@ internal class AiStudioWebRealtimeClient(
     }
 
     private fun configureWebView(view: WebView) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            view.settings.offscreenPreRaster = true
-        }
-        logger.log(
-            2,
-            "AiStudioLive",
-            "R38_LIVE_WEBVIEW_BACKGROUND_POLICY rendererPriority=important waiveWhenNotVisible=false offscreenPreRaster=${Build.VERSION.SDK_INT >= Build.VERSION_CODES.M}",
-        )
-        view.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
-            cacheMode = WebSettings.LOAD_DEFAULT
-            loadsImagesAutomatically = true
-            javaScriptCanOpenWindowsAutomatically = true
-            mediaPlaybackRequiresUserGesture = false
-            allowFileAccess = false
-            allowContentAccess = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-        }
-        CookieManager.getInstance().apply {
-            setAcceptCookie(true)
-            setAcceptThirdPartyCookies(view, true)
+        AiStudioWebViewFactory.configureInteractiveSession(view) { offscreenPreRaster ->
+            logger.log(
+                2,
+                "AiStudioLive",
+                "R38_LIVE_WEBVIEW_BACKGROUND_POLICY rendererPriority=important waiveWhenNotVisible=false offscreenPreRaster=$offscreenPreRaster",
+            )
         }
         view.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest?) {
@@ -616,8 +568,7 @@ internal class AiStudioWebRealtimeClient(
     private fun bootstrapRecoveryScript(): String = """
         (function(){
           try{
-            ${AiStudioWebSessionR18LanguageGuard.DOCUMENT_START}
-            ${AiStudioWebSessionR17ProductionBootstrap.DOCUMENT_START}
+            ${AiStudioScriptLoader.loadLiveBootstrapRecoveryBundle(appContext)}
             var r=window.__AIS_R17_PRODUCTION__;
             var l=window.__AIS_R183_LANGUAGE__;
             return JSON.stringify({ok:!!(r&&r.version),version:r&&String(r.version)||'',type:typeof r,languageGuard:!!(l&&l.version),languageVersion:l&&String(l.version)||''});
@@ -1096,7 +1047,7 @@ internal class AiStudioWebRealtimeClient(
     private fun estimatedQueuedWireBytes(): Long {
         val local = inputClient?.stats()?.localQueueFrames ?: 0
         val direct = runCatching { JSONObject(lastDirectState).optInt("queueDepth", 0) }.getOrDefault(0)
-        return ((local + direct).toLong() * AiStudioWebSessionR14DirectLiveEngine.FRAME_BYTES * 4L / 3L)
+        return ((local + direct).toLong() * AiStudioEndpoints.LIVE_PCM_FRAME_BYTES * 4L / 3L)
             .coerceAtMost(maxQueuedWireBytes.coerceAtLeast(64L * 1024L))
     }
 
@@ -1113,12 +1064,12 @@ internal class AiStudioWebRealtimeClient(
         screenDescriptionModel
     } else {
         when (operationMode) {
-            GeminiLiveClient.OperationMode.TRANSLATE -> AiStudioWebSessionR17ProductionBootstrap.TRANSLATE_MODEL
-            GeminiLiveClient.OperationMode.TRANSCRIBE -> AiStudioWebSessionR17ProductionBootstrap.TRANSCRIBE_MODEL
+            GeminiLiveClient.OperationMode.TRANSLATE -> AiStudioEndpoints.TRANSLATE_MODEL
+            GeminiLiveClient.OperationMode.TRANSCRIBE -> AiStudioEndpoints.TRANSCRIBE_MODEL
         }
     }
 
-    private fun liveRouteUrl(): String = "$AI_STUDIO_LIVE?model=${Uri.encode(targetLiveModel())}"
+    private fun liveRouteUrl(): String = AiStudioEndpoints.liveModelUrl(targetLiveModel())
 
     private fun fail(error: Throwable) {
         if (closed.get() || !terminalDelivered.compareAndSet(false, true)) return
@@ -1198,21 +1149,11 @@ internal class AiStudioWebRealtimeClient(
     private fun parseObject(raw: String?): JSONObject? =
         runCatching { JSONObject(decodeEvalValue(raw)) }.getOrNull()
 
-    private fun decodeEvalValue(raw: String?): String {
-        if (raw.isNullOrBlank() || raw == "null") return ""
-        return runCatching {
-            when (val first = JSONTokener(raw).nextValue()) {
-                is String -> first
-                else -> first.toString()
-            }
-        }.getOrElse { raw }
-    }
+    private fun decodeEvalValue(raw: String?): String = AiStudioWebViewFactory.decodeEvalValue(raw)
 
-    private fun hostOf(url: String?): String =
-        runCatching { Uri.parse(url.orEmpty()).host.orEmpty().lowercase() }.getOrDefault("")
+    private fun hostOf(url: String?): String = AiStudioEndpoints.safeHost(url)
 
-    private fun pathOf(url: String?): String =
-        runCatching { Uri.parse(url.orEmpty()).path.orEmpty() }.getOrDefault("")
+    private fun pathOf(url: String?): String = AiStudioEndpoints.safePath(url)
 
     private fun safe(value: String, max: Int): String =
         value.replace('\u0000', ' ').replace('\n', ' ').replace('\r', ' ').take(max)
@@ -1221,8 +1162,6 @@ internal class AiStudioWebRealtimeClient(
         const val VERSION = "2026-09-18-production-ai-studio-live-r9-camera-ready-gate"
         private const val DIAGNOSTIC_BRIDGE_NAME = "AIStudioWebSessionLab"
         private const val NATIVE_TAP_BRIDGE_NAME = "AIStudioNativeTapBridge"
-        private const val AI_STUDIO_ORIGIN = "https://aistudio.google.com"
-        private const val AI_STUDIO_LIVE = "https://aistudio.google.com/live"
         private const val HEALTH_TICK_MS = 650L
         private const val HEALTH_SCHEDULER_GAP_MS = 5_000L
         private const val SETUP_STALL_TIMEOUT_MS = 20_000L

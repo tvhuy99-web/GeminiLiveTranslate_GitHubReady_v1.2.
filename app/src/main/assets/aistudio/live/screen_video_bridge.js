@@ -1,10 +1,3 @@
-package com.oai.geminilivetranslate.ui
-
-object AiStudioWebSessionR19ScreenVideoBridge {
-    const val VERSION = "2026-09-18-r19.14-webrtc-sender-trace"
-    const val PREVIOUS_VERSION = "2026-09-18-r19.12-frame-heartbeat"
-
-    val DOCUMENT_START: String = """
 (function(){
   'use strict';
   if(window.__AIS_R19_SCREEN_VIDEO__&&window.__AIS_R19_SCREEN_VIDEO__.version)return;
@@ -1005,5 +998,3 @@ object AiStudioWebSessionR19ScreenVideoBridge {
   setInterval(function(){if(state.enabled)scanPageErrors();},PAGE_ERROR_SCAN_MS);
   diag('ENGINE_INSTALLED',{version:VERSION,transport:'camera-gum',cameraBeforeStart:false,cameraAfterStartProgress:true,singleCameraClick:false,maxCameraTapAttempts:MAX_CAMERA_TAP_ATTEMPTS,displayMediaPassiveFallback:true,silentAudioWhenMicDisabled:true,pageDiagnostics:true,networkDiagnostics:true});
 })();
-    """.trimIndent()
-}

@@ -7,7 +7,6 @@ import android.media.AudioTrack
 import android.util.Base64
 import com.oai.geminilivetranslate.core.SessionLogger
 import okhttp3.HttpUrl
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -99,7 +98,7 @@ object GeminiVoiceCatalogClient {
         GeminiVoiceOption("Sulafat", "Sulafat", description = "Ấm áp, thân thiện"),
     )
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = SharedHttpClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)

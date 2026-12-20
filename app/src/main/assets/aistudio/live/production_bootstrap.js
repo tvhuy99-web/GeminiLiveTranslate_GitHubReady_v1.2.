@@ -1,14 +1,3 @@
-package com.oai.geminilivetranslate.ui
-
-
-object AiStudioWebSessionR17ProductionBootstrap {
-    const val VERSION = "2026-09-17-r17.11-start-before-camera-progress"
-    const val TRANSLATE_MODEL = "gemini-4-live-translate"
-    const val TRANSCRIBE_MODEL = "gemini-transcribe-live-1"
-    const val SCREEN_DESCRIPTION_MODEL = "gemini-live-1"
-    const val TARGET_MODEL = "function-specific"
-
-    val DOCUMENT_START: String = """
 (function(){
   'use strict';
   if(window.__AIS_R17_PRODUCTION__&&window.__AIS_R17_PRODUCTION__.version)return;
@@ -825,5 +814,3 @@ object AiStudioWebSessionR17ProductionBootstrap {
   setInterval(tick,700);setTimeout(tick,0);setTimeout(tick,900);setTimeout(tick,2200);
   diag('ENGINE_INSTALLED',{version:VERSION,top:window.top===window,modelGuardInstalled:state.modelGuardInstalled,screenCameraGate:false,startBeforeCamera:true});
 })();
-    """.trimIndent()
-}

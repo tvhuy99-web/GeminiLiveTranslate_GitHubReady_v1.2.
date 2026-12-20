@@ -1,5 +1,7 @@
 package com.oai.geminilivetranslate.ui
 
+import com.oai.geminilivetranslate.network.SharedHttpClient
+
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
@@ -33,7 +35,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
@@ -66,7 +67,7 @@ class ApiSettingsActivity : AppCompatActivity() {
     private lateinit var summaryPrompt: EditText
     private var modelCatalogLoader: AiStudioModelCatalogLoader? = null
 
-    private val client = OkHttpClient.Builder()
+    private val client = SharedHttpClient.newBuilder(isolatedCancellation = true)
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
@@ -109,7 +110,6 @@ class ApiSettingsActivity : AppCompatActivity() {
         modelCatalogLoader?.cancel()
         modelCatalogLoader = null
         client.dispatcher.cancelAll()
-        client.connectionPool.evictAll()
         super.onDestroy()
     }
 

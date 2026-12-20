@@ -18,6 +18,7 @@ import androidx.lifecycle.LifecycleService
 import com.oai.geminilivetranslate.audio.AudioSource
 import com.oai.geminilivetranslate.audio.FileAudioSource
 import com.oai.geminilivetranslate.audio.InternalAudioSource
+import com.oai.geminilivetranslate.audio.FullDuplexVoiceProcessor
 import com.oai.geminilivetranslate.audio.MicAudioSource
 import com.oai.geminilivetranslate.audio.RobustTtsEngine
 import com.oai.geminilivetranslate.audio.StreamingPcmPlayer
@@ -125,6 +126,7 @@ class TranslationService : LifecycleService() {
     private var ttsFlushJob: Job? = null
 
     private var aiPlayer: StreamingPcmPlayer? = null
+    private var micVoiceProcessor: FullDuplexVoiceProcessor? = null
     private var originalPlayer: StreamingPcmPlayer? = null
     private var mediaProjection: MediaProjection? = null
     private var ttsEngine: RobustTtsEngine? = null
@@ -293,6 +295,19 @@ class TranslationService : LifecycleService() {
                 2,
                 "Service",
                 "R37_SELECTED_FILE_REAPPLY_IGNORED running=true name=${selectedFileName ?: "unknown"}",
+            )
+            return
+        }
+        if (!_state.value.running &&
+            selectedUri == uri &&
+            currentHistorySession?.mediaUri == uri.toString()
+        ) {
+            selectedFileName = resolvedName ?: selectedFileName
+            _state.update { it.copy(selectedUri = uri, selectedFileName = selectedFileName) }
+            logger.log(
+                2,
+                "Service",
+                "R37_SELECTED_FILE_REAPPLY_IGNORED running=false name=${selectedFileName ?: "unknown"}",
             )
             return
         }
@@ -523,6 +538,7 @@ class TranslationService : LifecycleService() {
         originalQueue?.close(); originalQueue = null
         originalQueueJob?.cancel(); originalQueueJob = null
         aiPlayer?.stop(); aiPlayer = null
+        micVoiceProcessor?.close(); micVoiceProcessor = null
         originalPlayer?.stop(); originalPlayer = null
         ttsFlushJob?.cancel(); ttsFlushJob = null
         synchronized(ttsBuffer) { ttsBuffer.clear() }
@@ -2078,7 +2094,7 @@ class TranslationService : LifecycleService() {
                 initialPlaybackSpeed = filePlaybackSpeed,
                 logger = logger,
             )
-            SourceMode.MICROPHONE -> MicAudioSource(this, logger)
+            SourceMode.MICROPHONE -> MicAudioSource(this, logger, ensureMicVoiceProcessor())
             SourceMode.INTERNAL -> {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                     stopTranslation("Thu âm thanh nội bộ yêu cầu Android 10 trở lên")
@@ -2573,20 +2589,33 @@ class TranslationService : LifecycleService() {
         }
     }
 
-    private fun buildAiPlayer(): StreamingPcmPlayer = StreamingPcmPlayer(
-        sampleRate = 24_000,
-        bufferBytes = settings.translatedBufferBytes,
-        queueCapacity = settings.translatedQueueMax,
-        initialJitterChunks = if (settings.qualityMode) settings.outputJitterTarget else 1,
-        usage = when (settings.aiAudioStreamType) {
-            "media" -> AudioAttributes.USAGE_MEDIA
-            "voice_communication" -> AudioAttributes.USAGE_VOICE_COMMUNICATION
-            "assistant" -> AudioAttributes.USAGE_ASSISTANT
-            else -> AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
-        },
-        logger = logger,
-        diagnosticName = "TranslatedPlayer-${settings.aiAudioStreamType}",
-    )
+    private fun ensureMicVoiceProcessor(): FullDuplexVoiceProcessor? {
+        if (currentMode != SourceMode.MICROPHONE || isTranscribeMode()) return null
+        return micVoiceProcessor ?: FullDuplexVoiceProcessor(this, logger, tag = "TranslateMicVoice").also {
+            micVoiceProcessor = it
+        }
+    }
+
+    private fun buildAiPlayer(): StreamingPcmPlayer {
+        val duplexProcessor = ensureMicVoiceProcessor()
+        return StreamingPcmPlayer(
+            sampleRate = 24_000,
+            bufferBytes = settings.translatedBufferBytes,
+            queueCapacity = settings.translatedQueueMax,
+            initialJitterChunks = if (settings.qualityMode) settings.outputJitterTarget else 1,
+            usage = when (settings.aiAudioStreamType) {
+                "media" -> AudioAttributes.USAGE_MEDIA
+                "voice_communication" -> AudioAttributes.USAGE_VOICE_COMMUNICATION
+                "assistant" -> AudioAttributes.USAGE_ASSISTANT
+                else -> AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
+            },
+            logger = logger,
+            diagnosticName = "TranslatedPlayer-${settings.aiAudioStreamType}",
+            onPlaybackPcmWritten = duplexProcessor?.let { proc ->
+                { data, offset, length, delayMs -> proc.onPlaybackPcm24k(data, offset, length, delayMs) }
+            },
+        )
+    }
 
     private fun setupRecorders() {
         if (isTranscribeMode()) {

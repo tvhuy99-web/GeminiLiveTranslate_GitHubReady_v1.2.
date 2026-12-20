@@ -3,7 +3,6 @@ package com.oai.geminilivetranslate.network
 import android.os.SystemClock
 import com.oai.geminilivetranslate.core.SessionLogger
 import okhttp3.HttpUrl
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -26,6 +25,7 @@ internal class GeminiScreenDescriptionLiveClient(
     private val voiceName: String? = null,
     private val proactiveVideo: Boolean = true,
     private val model: String = MODEL,
+    private val micEnabled: Boolean = false,
     private val maxQueuedWireBytes: Long = DEFAULT_MAX_QUEUED_WIRE_BYTES,
 ) {
     interface Listener {
@@ -68,7 +68,7 @@ internal class GeminiScreenDescriptionLiveClient(
     private val maxObservedWireBytes = AtomicLong(0L)
     private val lastBackpressureLogAt = AtomicLong(0L)
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = SharedHttpClient.newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
@@ -99,8 +99,8 @@ internal class GeminiScreenDescriptionLiveClient(
         logger.log(
             2,
             TAG,
-            "Mở Gemini Live visual-only generation=$generation reason=$reason model=$model " +
-                "resume=${!resumptionHandle.isNullOrBlank()} output=AUDIO micInput=false",
+            "Mở Gemini Live ${if (micEnabled) "interactive" else "visual-only"} generation=$generation reason=$reason model=$model " +
+                "resume=${!resumptionHandle.isNullOrBlank()} output=AUDIO micInput=$micEnabled",
         )
 
         val newSocket = runCatching {
@@ -113,10 +113,10 @@ internal class GeminiScreenDescriptionLiveClient(
                     logger.log(
                         2,
                         TAG,
-                        "WebSocket đã mở generation=$generation; gửi setup visual-only " +
+                        "WebSocket đã mở generation=$generation; gửi setup ${if (micEnabled) "interactive" else "visual-only"} " +
                             "resume=${!resumptionHandle.isNullOrBlank()}",
                     )
-                    if (!webSocket.send(createSetupMessage(outputLanguage, resumptionHandle, systemPrompt, voiceName, proactiveVideo, model))) {
+                    if (!webSocket.send(createSetupMessage(outputLanguage, resumptionHandle, systemPrompt, voiceName, proactiveVideo, model, micEnabled))) {
                         deliverError(IllegalStateException("Không gửi được cấu hình Gemini Live"))
                     }
                 }
@@ -239,7 +239,7 @@ internal class GeminiScreenDescriptionLiveClient(
         logger.log(
             2,
             TAG,
-            "Đóng Live visual-only acceptedFrames=${acceptedFrames.get()} serverFrames=${serverFrames.get()} " +
+            "Đóng Live ${if (micEnabled) "interactive" else "visual-only"} acceptedFrames=${acceptedFrames.get()} serverFrames=${serverFrames.get()} " +
                 "heartbeats=${heartbeatCount.get()} replacedWhileBusy=${replacedWhileBusy.get()} " +
                 "droppedBackpressure=${droppedByBackpressure.get()} audioChunks=${audioChunks.get()} " +
                 "transcriptEvents=${transcriptEvents.get()} goAway=${goAwayCount.get()} " +
@@ -247,8 +247,6 @@ internal class GeminiScreenDescriptionLiveClient(
                 "maxQueued=${maxObservedWireBytes.get()}",
         )
         if (graceful) current?.close(1000, "client stop") else current?.cancel()
-        httpClient.dispatcher.executorService.shutdown()
-        httpClient.connectionPool.evictAll()
     }
 
     private fun drainLatestFrameIfIdle(): SendResult {
@@ -275,7 +273,7 @@ internal class GeminiScreenDescriptionLiveClient(
             logger.log(
                 3,
                 TAG,
-                "Đã gửi serverFrame=$sentFrames accepted=${acceptedFrames.get()} jpegBytes=${frame.size} micInput=false proactiveVideo=$proactiveVideo",
+                "Đã gửi serverFrame=$sentFrames accepted=${acceptedFrames.get()} jpegBytes=${frame.size} micInput=$micEnabled proactiveVideo=$proactiveVideo",
             )
         }
 
@@ -350,7 +348,7 @@ internal class GeminiScreenDescriptionLiveClient(
                     2,
                     TAG,
                     "Setup hoàn tất generation=$generation resumed=$wasReconnect; " +
-                        "chờ frame rồi gửi frame+heartbeat, micInput=false",
+                        "chờ frame rồi gửi frame+heartbeat, micInput=$micEnabled",
                 )
                 listener.onSetupComplete()
                 drainPendingAfterTurn()
@@ -530,6 +528,7 @@ internal class GeminiScreenDescriptionLiveClient(
             voiceName: String? = null,
             proactiveVideo: Boolean = true,
             model: String = MODEL,
+            micEnabled: Boolean = false,
         ): String {
             val sessionResumption = JSONObject().apply {
                 resumptionHandle?.takeIf(String::isNotBlank)?.let { put("handle", it) }
@@ -574,6 +573,21 @@ internal class GeminiScreenDescriptionLiveClient(
                     JSONObject()
                         .put("proactiveAudio", true)
                         .put("proactiveVideo", true),
+                )
+            }
+            if (micEnabled) {
+                setup.put(
+                    "realtimeInputConfig",
+                    JSONObject()
+                        .put("activityHandling", "START_OF_ACTIVITY_INTERRUPTS")
+                        .put(
+                            "automaticActivityDetection",
+                            JSONObject()
+                                .put("startOfSpeechSensitivity", "START_SENSITIVITY_LOW")
+                                .put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
+                                .put("prefixPaddingMs", 120)
+                                .put("silenceDurationMs", 500),
+                        ),
                 )
             }
             return JSONObject().put("setup", setup).toString()

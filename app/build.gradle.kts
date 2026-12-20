@@ -37,6 +37,10 @@ android {
         jvmTarget = "17"
     }
 
+    // Opt-in optimized build for updating installations of the existing debug package.
+    // The normal private-key Release configuration remains unchanged.
+    val compatRelease = providers.gradleProperty("compatRelease").orNull == "true"
+
     val releaseStoreFile = providers.gradleProperty("releaseStoreFile").orNull
         ?: System.getenv("RELEASE_STORE_FILE")
     val releaseStorePassword = providers.gradleProperty("releaseStorePassword").orNull
@@ -130,7 +134,16 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             isDebuggable = false
-            signingConfig = signingConfigs.findByName("release")
+            if (compatRelease) {
+                require(hasBundledDebugSigning) {
+                    "Compatibility Release requires the original stable debug keystore"
+                }
+                applicationIdSuffix = ".debug"
+                versionNameSuffix = "-release"
+                signingConfig = signingConfigs.getByName("stableDebug")
+            } else {
+                signingConfig = signingConfigs.findByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

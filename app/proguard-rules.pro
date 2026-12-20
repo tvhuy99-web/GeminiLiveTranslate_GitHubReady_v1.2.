@@ -37,3 +37,7 @@
 
 # Preserve generic signatures/annotations only where required.
 -keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*
+
+# Preserve JNI bindings for the current WebRTC AEC3 and Silero/ONNX Runtime audio engines.
+-keep class cn.enaium.webrtc.aec3.** { *; }
+-keep class ai.onnxruntime.** { *; }

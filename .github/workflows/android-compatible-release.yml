@@ -1,0 +1,120 @@
+name: Android Compatible Release
+
+on:
+  push:
+    branches: [release/compatible-apk]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-compatible-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and verify optimized update-compatible APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      EXPECTED_CERT_SHA256: 85e27156c4557de4f35b6ebe771dd426f108182894219ff3b6dbed607a230c95
+      EXPECTED_PACKAGE: com.oai.geminilivetranslate.debug
+    steps:
+      - name: Checkout exact source commit
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-v1
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Verify original signing identity and source
+        shell: bash
+        run: |
+          set -euo pipefail
+          JAVA17="$(find /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk -mindepth 1 -maxdepth 1 -type d -name '17*' | sort -V | tail -n 1)"
+          if [[ -n "$JAVA17" ]]; then
+            export JAVA_HOME="$JAVA17/x64"
+            export PATH="$JAVA_HOME/bin:$PATH"
+            echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+            echo "$JAVA_HOME/bin" >> "$GITHUB_PATH"
+          fi
+          java -version
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 tools/check_no_secrets.py
+          python3 tools/verify_project.py
+          python3 tools/verify_github_ready.py
+          python3 tools/check_embedded_js_syntax.py
+          KEY="$RUNNER_TEMP/compat-check.keystore"
+          trap 'rm -f "$KEY"' EXIT
+          base64 -d .github/signing/stable-debug.keystore.b64 > "$KEY"
+          ACTUAL="$(keytool -exportcert -alias androiddebugkey -keystore "$KEY" -storepass android | sha256sum | cut -d' ' -f1)"
+          test "$ACTUAL" = "$EXPECTED_CERT_SHA256"
+          echo "Existing update certificate verified: $ACTUAL"
+
+      - name: Test Release, lint and assemble optimized APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew --version
+          ./gradlew --no-daemon --stacktrace -PcompatRelease=true clean testReleaseUnitTest lintRelease assembleRelease
+
+      - name: Verify APK, certificate, package, version and non-debuggable manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/release/app-release.apk
+          python3 tools/verify_apk.py "$APK"
+          BUILD_TOOLS="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/compat-signature.txt"
+          CERT="$(awk -F': ' '/certificate SHA-256 digest:/ {print $NF}' "$RUNNER_TEMP/compat-signature.txt" | tr -d ':' | tr '[:upper:]' '[:lower:]' | sort -u)"
+          test "$CERT" = "$EXPECTED_CERT_SHA256"
+          grep -Eq '^Number of signers: 1[[:space:]]*$' "$RUNNER_TEMP/compat-signature.txt"
+          "$BUILD_TOOLS/aapt" dump badging "$APK" | tee "$RUNNER_TEMP/compat-badging.txt"
+          grep -Fq "package: name='$EXPECTED_PACKAGE' versionCode='10202' versionName='1.2.2-release'" "$RUNNER_TEMP/compat-badging.txt"
+          if grep -q '^application-debuggable' "$RUNNER_TEMP/compat-badging.txt"; then
+            echo "::error::APK is debuggable; refusing Release publication."
+            exit 1
+          fi
+          test -s app/build/outputs/mapping/release/mapping.txt
+          python3 - "$APK" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              names = set(apk.namelist())
+              assert "assets/silero_vad.onnx" in names, "Missing Silero VAD model"
+              assert "lib/arm64-v8a/libonnxruntime.so" in names, "Missing ONNX Runtime native library"
+              assert "lib/arm64-v8a/libwebrtc_aec3_jni.so" in names, "Missing WebRTC AEC3 native library"
+          PY
+          mkdir -p out
+          cp "$APK" out/GeminiLiveTranslate-1.2.2-compatible-release.apk
+          (cd out && sha256sum GeminiLiveTranslate-1.2.2-compatible-release.apk > GeminiLiveTranslate-1.2.2-compatible-release.apk.sha256)
+          printf '%s\n' \
+            'versionName=1.2.2-release' \
+            'versionCode=10202' \
+            "applicationId=$EXPECTED_PACKAGE" \
+            'buildType=release' \
+            'debuggable=false' \
+            'signingMode=stable-debug-public-test-key' \
+            "certificateSha256=$CERT" \
+            "sourceCommit=$GITHUB_SHA" > out/VERSION.txt
+
+      - name: Publish verified compatible Release APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="compat-release-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --prerelease \
+            --title "Gemini Live Translate 1.2.2 Compatible Release" \
+            --notes "Optimized, non-debuggable Release from ${GITHUB_SHA}. Preserves the existing debug package ID, versionCode, and pinned stable test certificate for update compatibility. Public test signing only, not private production signing. Release unit tests, lint, APK integrity, R8 output, package, certificate and manifest verified."

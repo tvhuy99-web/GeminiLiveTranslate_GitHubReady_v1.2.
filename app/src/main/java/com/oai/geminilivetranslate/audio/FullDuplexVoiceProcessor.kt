@@ -26,7 +26,13 @@ internal class FullDuplexVoiceProcessor(
     context: Context,
     private val logger: SessionLogger? = null,
     private val tag: String = "FullDuplexVoice",
+    private val mode: Mode = Mode.FULL_DUPLEX,
 ) : AutoCloseable {
+    enum class Mode {
+        FULL_DUPLEX,
+        HALF_DUPLEX_ECHO_GATE,
+    }
+
     data class CaptureResult(
         val pcm16kToSend: ByteArray?,
         val speechActive: Boolean,
@@ -76,6 +82,7 @@ internal class FullDuplexVoiceProcessor(
     private var consecutiveSpeechWindows = 0
     private var lastSpeechDetectedAtMs = 0L
 
+    private val echoGate = HalfDuplexEchoGate(playbackTailMs = PLAYBACK_TAIL_MS)
     private val lastPlaybackWrittenAtMs = AtomicLong(0L)
     private val lastRouteCheckAtMs = AtomicLong(0L)
     @Volatile private var cachedHeadsetConnected = false
@@ -87,12 +94,14 @@ internal class FullDuplexVoiceProcessor(
     init {
         cachedHeadsetConnected = queryExternalOutputConnected()
         lastRouteCheckAtMs.set(SystemClock.elapsedRealtime())
-        initAec3()
-        sileroVad = SileroVadEngine.createOrNull(appContext, logger, tag)
+        if (mode == Mode.FULL_DUPLEX) {
+            initAec3()
+            sileroVad = SileroVadEngine.createOrNull(appContext, logger, tag)
+        }
         logger?.log(
             2,
             tag,
-            "FULL_DUPLEX_READY aec3=$isAec3Active sileroVad=$isVadActive headset=$cachedHeadsetConnected",
+            "FULL_DUPLEX_READY mode=${mode.name.lowercase()} aec3=$isAec3Active sileroVad=$isVadActive headset=$cachedHeadsetConnected",
         )
     }
 
@@ -121,8 +130,18 @@ internal class FullDuplexVoiceProcessor(
     }
 
     fun isPlaybackActive(nowMs: Long = SystemClock.elapsedRealtime()): Boolean {
+        if (mode == Mode.HALF_DUPLEX_ECHO_GATE) {
+            return echoGate.isPlaybackActive(nowMs)
+        }
         val last = lastPlaybackWrittenAtMs.get()
         return last > 0L && nowMs - last <= PLAYBACK_TAIL_MS
+    }
+
+    fun markExternalPlayback(durationMs: Long) {
+        if (closed.get() || durationMs <= 0L) return
+        val now = SystemClock.elapsedRealtime()
+        echoGate.markExternalPlayback(now, durationMs)
+        lastPlaybackWrittenAtMs.set(now + durationMs)
     }
 
     fun isHeadsetConnected(): Boolean {
@@ -137,10 +156,12 @@ internal class FullDuplexVoiceProcessor(
     fun onPlaybackPcm24k(data: ByteArray, offset: Int, length: Int, hardwareDelayMs: Int) {
         if (closed.get() || length < 2) return
         val now = SystemClock.elapsedRealtime()
-        if (hasAudibleSignal(data, offset, length)) {
+        val audible = hasAudibleSignal(data, offset, length)
+        if (audible) {
             lastPlaybackWrittenAtMs.set(now)
+            echoGate.onPlaybackChunk(now, hardwareDelayMs, true)
         }
-        if (isHeadsetConnected()) return
+        if (mode == Mode.HALF_DUPLEX_ECHO_GATE || isHeadsetConnected()) return
         val ec = echoControl ?: return
         val rBuf = renderBuffer ?: return
 
@@ -193,9 +214,29 @@ internal class FullDuplexVoiceProcessor(
             return CaptureResult(null, speechActive = false, speechJustStarted = false, speechJustEnded = false)
         }
         val headset = isHeadsetConnected()
-        val playbackActive = isPlaybackActive()
-        val cleanedOut = ByteArrayOutputStream(length)
         val now = SystemClock.elapsedRealtime()
+        if (mode == Mode.HALF_DUPLEX_ECHO_GATE) {
+            val decision = echoGate.evaluateCapture(now, headset)
+            return if (decision.gateClosed) {
+                suppressedChunks.incrementAndGet()
+                CaptureResult(
+                    pcm16kToSend = if (emitSilenceWhenIdle) ByteArray(length) else null,
+                    speechActive = false,
+                    speechJustStarted = false,
+                    speechJustEnded = decision.speechJustEnded,
+                )
+            } else {
+                passedChunks.incrementAndGet()
+                CaptureResult(
+                    pcm16kToSend = pcm16kMono.copyOf(length),
+                    speechActive = true,
+                    speechJustStarted = decision.speechJustStarted,
+                    speechJustEnded = false,
+                )
+            }
+        }
+        val playbackActive = isPlaybackActive(now)
+        val cleanedOut = ByteArrayOutputStream(length)
         val wasSpeechActive = speechActive
 
         var pos = 0
@@ -389,7 +430,7 @@ internal class FullDuplexVoiceProcessor(
         logger?.log(
             2,
             tag,
-            "FULL_DUPLEX_STATS aec3=$aec3Ready sileroVad=$vadReady headset=$cachedHeadsetConnected " +
+            "FULL_DUPLEX_STATS mode=${mode.name.lowercase()} aec3=$aec3Ready sileroVad=$vadReady headset=$cachedHeadsetConnected " +
                 "renderFrames=${renderFramesFed.get()} captureFrames=${captureFramesProcessed.get()} " +
                 "passed=${passedChunks.get()} suppressed=${suppressedChunks.get()} " +
                 "erl=${metrics?.echoReturnLoss?.roundToInt() ?: 0} erle=${metrics?.echoReturnLossEnhancement?.roundToInt() ?: 0} " +

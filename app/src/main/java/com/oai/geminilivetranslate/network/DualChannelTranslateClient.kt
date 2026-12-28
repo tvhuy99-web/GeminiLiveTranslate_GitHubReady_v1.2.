@@ -33,6 +33,8 @@ internal class DualChannelTranslateClient(
         val generation = AtomicLong(0L)
         val resumeHandle = AtomicReference<String?>(null)
         val reconnectAttempts = AtomicInteger(0)
+        val audibleChunks = AtomicLong(0L)
+        val silenceChunks = AtomicLong(0L)
     }
 
     private val slots = listOf(
@@ -148,6 +150,11 @@ internal class DualChannelTranslateClient(
         terminalDelivered.set(true)
         arbiter.reset()
         for (slot in slots) {
+            logger.log(
+                2,
+                TAG,
+                "Đóng kênh #${slot.index} (${slot.targetLanguage}) audible=${slot.audibleChunks.get()} silenceSkipped=${slot.silenceChunks.get()}",
+            )
             slot.reconnectFuture?.cancel(false)
             slot.reconnectFuture = null
             slot.ready.set(false)
@@ -205,7 +212,13 @@ internal class DualChannelTranslateClient(
 
                 override fun onAudio(pcm24kMono: ByteArray) {
                     if (!isActive(slot, generation)) return
-                    if (arbiter.onAudio(slot.index, SystemClock.elapsedRealtime())) {
+                    val audible = DualChannelOutputArbiter.isAudiblePcm16(pcm24kMono)
+                    if (!audible) {
+                        slot.silenceChunks.incrementAndGet()
+                        return
+                    }
+                    slot.audibleChunks.incrementAndGet()
+                    if (arbiter.onAudio(slot.index, SystemClock.elapsedRealtime(), audible = true)) {
                         notifyOutputLanguage(slot.targetLanguage)
                         listener.onAudio(pcm24kMono)
                     }

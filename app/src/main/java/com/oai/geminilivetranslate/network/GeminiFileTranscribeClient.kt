@@ -307,7 +307,7 @@ class GeminiFileTranscribeClient(
             }
             val id = current.optString("id").takeIf(String::isNotBlank)
                 ?: return current
-            if (++attempt > 180) error("Hết thời gian chờ Gemini chép lời")
+            if (++attempt > 900) error("Hết thời gian chờ Gemini chép lời")
             Thread.sleep(2_000)
             onProgress("Đang chép lời...", (55 + attempt / 5).coerceAtMost(95))
             val cleanId = id.substringAfterLast('/')

@@ -43,6 +43,7 @@ class AppPreferences(context: Context) {
         translatedVolume = prefs.getInt(KEY_TRANSLATED_VOLUME, 100),
         micLanguages = loadMicLanguages(),
         micLanguageIndex = prefs.getInt(KEY_MIC_LANGUAGE_INDEX, 0),
+        micAutoTwoWay = prefs.getBoolean(KEY_MIC_AUTO_TWO_WAY, false),
     ))
 
     fun save(settings: AppSettings) {
@@ -83,6 +84,7 @@ class AppPreferences(context: Context) {
             .putInt(KEY_TRANSLATED_VOLUME, safe.translatedVolume)
             .putString(KEY_MIC_LANGUAGES, safe.micLanguages.joinToString(","))
             .putInt(KEY_MIC_LANGUAGE_INDEX, safe.micLanguageIndex)
+            .putBoolean(KEY_MIC_AUTO_TWO_WAY, safe.micAutoTwoWay)
             .apply()
     }
 
@@ -98,6 +100,7 @@ class AppPreferences(context: Context) {
     fun setMicLanguages(codes: List<String>, index: Int) = save(
         load().copy(micLanguages = codes, micLanguageIndex = index)
     )
+    fun setMicAutoTwoWay(enabled: Boolean) = save(load().copy(micAutoTwoWay = enabled))
 
     fun loadProcessingMode(): String = prefs.getString(KEY_PROCESSING_MODE, PROCESSING_MODE_TRANSLATE)
         .orEmpty()
@@ -312,6 +315,7 @@ class AppPreferences(context: Context) {
         private const val KEY_TRANSLATED_VOLUME = "volumeTranslate"
         private const val KEY_MIC_LANGUAGES = "micLanguages"
         private const val KEY_MIC_LANGUAGE_INDEX = "micLanguageIndex"
+        private const val KEY_MIC_AUTO_TWO_WAY = "micAutoTwoWay"
         private const val KEY_PROCESSING_MODE = "processingMode"
         private const val KEY_VIDEO_DESCRIPTION_MODE = "videoDescriptionMode"
         private const val KEY_LIVE_DESCRIPTION_PROMPT = "liveDescriptionPrompt"

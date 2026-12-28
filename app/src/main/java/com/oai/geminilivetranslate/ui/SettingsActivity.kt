@@ -948,6 +948,7 @@ class SettingsActivity : AppCompatActivity() {
             "translatedVolume" to "âm lượng giọng dịch",
             "micLanguages" to "danh sách ngôn ngữ",
             "micLanguageIndex" to "ngôn ngữ đang dùng",
+            "micAutoTwoWay" to "tự động dịch 2 chiều",
         )
     }
 }

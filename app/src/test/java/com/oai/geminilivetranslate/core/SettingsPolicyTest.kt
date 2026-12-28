@@ -1,6 +1,8 @@
 package com.oai.geminilivetranslate.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -112,6 +114,29 @@ class SettingsPolicyTest {
         assertEquals(2, defaults.logLevel)
         assertTrue(defaults.logToFile)
         assertEquals(false, defaults.logIncludeTranscript)
+    }
+
+    @Test
+    fun micAutoTwoWaySanitizesResolvesPairsAndTriggersReconnect() {
+        val singleLang = SettingsPolicy.sanitize(
+            AppSettings(micLanguages = listOf("vi"), micAutoTwoWay = true)
+        )
+        assertFalse(singleLang.micAutoTwoWay)
+        assertNull(singleLang.activeMicTwoWayPair())
+
+        val pairSettings = SettingsPolicy.sanitize(
+            AppSettings(micLanguages = listOf("vi", "en"), micLanguageIndex = 0, micAutoTwoWay = true)
+        )
+        assertTrue(pairSettings.micAutoTwoWay)
+        assertEquals("vi" to "en", pairSettings.activeMicTwoWayPair())
+
+        val tripleSettings = SettingsPolicy.sanitize(
+            AppSettings(micLanguages = listOf("vi", "en", "zh"), micLanguageIndex = 1, micAutoTwoWay = true)
+        )
+        assertEquals("en" to "zh-Hans", tripleSettings.activeMicTwoWayPair())
+
+        val diff = SettingsPolicy.diff(pairSettings.copy(micAutoTwoWay = false), pairSettings)
+        assertTrue("micAutoTwoWay" in diff.reconnect)
     }
 
 }

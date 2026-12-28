@@ -36,14 +36,22 @@ internal object MediaConversion {
         }
     }
 
-    suspend fun forTranscription(context: Context, uri: Uri, work: File, maxMs: Long): File =
+    suspend fun forTranscription(context: Context, uri: Uri, work: File, maxMs: Long? = null): File =
         withContext(Dispatchers.IO) {
             val wav = File(work, "speech.wav")
-            run(input(context, uri) + listOf(
-                "-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "-1",
-                "-af", "aresample=16000:async=1:first_pts=0", "-ac", "1", "-ar", "16000",
-                "-t", (maxMs / 1000 + 1).toString(), "-c:a", "pcm_s16le", wav.path,
-            ), "Không chuyển được âm thanh. Hãy kiểm tra tệp nguồn")
+            val args = buildList {
+                addAll(input(context, uri))
+                addAll(listOf(
+                    "-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "-1",
+                    "-af", "aresample=16000:async=1:first_pts=0", "-ac", "1", "-ar", "16000",
+                ))
+                if (maxMs != null && maxMs > 0L) {
+                    add("-t")
+                    add((maxMs / 1000 + 1).toString())
+                }
+                addAll(listOf("-c:a", "pcm_s16le", wav.path))
+            }
+            run(args, "Không chuyển được âm thanh. Hãy kiểm tra tệp nguồn")
             check(wav.length() > 80) { "Không có âm thanh để chép lời" }
             wav
         }

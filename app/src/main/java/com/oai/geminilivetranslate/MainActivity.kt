@@ -554,6 +554,24 @@ class MainActivity : AppCompatActivity() {
             toast("Đã chuyển sang ${LanguageCatalog.displayName(code)}")
             restoreMicLanguageSpinner()
         }
+        autoTwoWayButton.setOnClickListener {
+            val loaded = preferences.load()
+            if (loaded.micLanguages.size < 2) {
+                toast("Cần ít nhất 2 ngôn ngữ để bật tự động")
+                return@setOnClickListener
+            }
+            val next = !loaded.micAutoTwoWay
+            if (next && AiConnectionModeStore(this@MainActivity).load() == AiConnectionModeStore.MODE_AI_STUDIO) {
+                toast("Chế độ tự động 2 chiều hiện chỉ hỗ trợ khi dùng Gemini API Key")
+                return@setOnClickListener
+            }
+            val applied = translationService?.setMicAutoTwoWay(next) ?: run {
+                preferences.setMicAutoTwoWay(next)
+                next
+            }
+            syncMicAutoTwoWayUi()
+            toast(if (applied) "Đã bật tự động dịch 2 chiều" else "Đã tắt tự động dịch 2 chiều")
+        }
         micLanguageSpinner.onItemSelectedListener = simpleSelection { position ->
             if (!micSpinnerReady) return@simpleSelection
             val settings = preferences.load()
@@ -563,6 +581,7 @@ class MainActivity : AppCompatActivity() {
             preferences.setMicLanguages(languages, position)
             preferences.setTargetLanguage(code)
             logger.log(2, "Settings", "Chọn ngôn ngữ microphone code=$code index=$position")
+            syncMicAutoTwoWayUi()
             if (translationService?.state?.value?.running == true) {
                 startService(Intent(this@MainActivity, TranslationService::class.java).setAction(TranslationService.ACTION_APPLY_SETTINGS))
                 toast("Đang áp dụng ${LanguageCatalog.displayName(code)}")
@@ -916,6 +935,7 @@ class MainActivity : AppCompatActivity() {
             autoDuckingSwitch.isVisible = false
             micLanguageLayout.isVisible = false
             nextLanguageButton.isVisible = false
+            autoTwoWayButton.isVisible = false
             statusText.isVisible = false
             subtitleScroll.isVisible = true
             subtitleActionLayout.isVisible = false
@@ -949,6 +969,7 @@ class MainActivity : AppCompatActivity() {
             autoDuckingSwitch.isVisible = false
             micLanguageLayout.isVisible = false
             nextLanguageButton.isVisible = false
+            autoTwoWayButton.isVisible = false
             if (!running) {
                 setStartButtonLabel(
                     if (videoSummary) "Bắt đầu mô tả tổng hợp" else "Bắt đầu mô tả theo thời gian"
@@ -975,7 +996,7 @@ class MainActivity : AppCompatActivity() {
         aiAudioStreamLayout.isVisible = !transcribe
         autoDuckingSwitch.isVisible = !transcribe
         micLanguageLayout.isVisible = micMode && !transcribe
-        nextLanguageButton.isVisible = micMode && !transcribe && preferences.load().micLanguages.size > 1
+        syncMicAutoTwoWayUi()
         if (!running) {
             setStartButtonLabel(if (transcribe) {
                 "Bắt đầu chép lời"
@@ -1039,7 +1060,34 @@ class MainActivity : AppCompatActivity() {
         micSpinnerReady = false
         binding.micLanguageSpinner.setSelection(settings.micLanguageIndex.coerceIn(0, labels.lastIndex.coerceAtLeast(0)))
         binding.micLanguageSpinner.post { micSpinnerReady = true }
-        binding.nextLanguageButton.isVisible = labels.size > 1 && binding.micLanguageLayout.isVisible
+        syncMicAutoTwoWayUi()
+    }
+
+    private fun syncMicAutoTwoWayUi() = with(binding) {
+        val settings = preferences.load()
+        val hasMulti = settings.micLanguages.size > 1 && micLanguageLayout.isVisible
+        autoTwoWayButton.isVisible = hasMulti
+        if (!hasMulti) {
+            nextLanguageButton.isVisible = false
+            return@with
+        }
+        val pair = settings.activeMicTwoWayPair()
+        val autoLabel = if (pair != null) {
+            "Tự động dịch 2 chiều: Bật (${LanguageCatalog.displayName(pair.first)} ↔ ${LanguageCatalog.displayName(pair.second)})"
+        } else {
+            "Tự động dịch 2 chiều: Tắt"
+        }
+        if (autoTwoWayButton.text?.toString() != autoLabel) {
+            autoTwoWayButton.text = autoLabel
+        }
+        val showNext = !settings.micAutoTwoWay || settings.micLanguages.size > 2
+        nextLanguageButton.isVisible = showNext
+        if (showNext) {
+            val nextLabel = if (settings.micAutoTwoWay) "Đổi cặp ngôn ngữ" else "Chuyển ngôn ngữ"
+            if (nextLanguageButton.text?.toString() != nextLabel) {
+                nextLanguageButton.text = nextLabel
+            }
+        }
     }
 
     private fun applyUiMode() = with(binding) {

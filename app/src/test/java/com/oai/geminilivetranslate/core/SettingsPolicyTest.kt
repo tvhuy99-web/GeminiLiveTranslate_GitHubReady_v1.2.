@@ -133,7 +133,7 @@ class SettingsPolicyTest {
         val tripleSettings = SettingsPolicy.sanitize(
             AppSettings(micLanguages = listOf("vi", "en", "zh"), micLanguageIndex = 1, micAutoTwoWay = true)
         )
-        assertEquals("en" to "zh", tripleSettings.activeMicTwoWayPair())
+        assertEquals("en" to "zh-Hans", tripleSettings.activeMicTwoWayPair())
 
         val diff = SettingsPolicy.diff(pairSettings.copy(micAutoTwoWay = false), pairSettings)
         assertTrue("micAutoTwoWay" in diff.reconnect)

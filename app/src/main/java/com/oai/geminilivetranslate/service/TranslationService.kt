@@ -2148,7 +2148,7 @@ class TranslationService : LifecycleService() {
                     stopTranslation("Thu âm thanh nội bộ yêu cầu Android 10 trở lên")
                     return
                 }
-                InternalAudioSource(this, mediaProjection ?: return, logger)
+                InternalAudioSource(this, mediaProjection ?: return, logger, listOfNotNull(ttsEngine?.currentEngine()))
             }
         }
         source = created
@@ -2786,6 +2786,7 @@ class TranslationService : LifecycleService() {
             pitch = 1f,
             volume = settings.translatedVolume.coerceIn(0, 100) / 100f,
             queue = true,
+            audioStreamType = settings.aiAudioStreamType,
         ) == true
         if (spoken) {
             val estimatedMs = ((text.length * 65L) / rate.coerceAtLeast(0.5f)).toLong().coerceIn(500L, 8_000L)

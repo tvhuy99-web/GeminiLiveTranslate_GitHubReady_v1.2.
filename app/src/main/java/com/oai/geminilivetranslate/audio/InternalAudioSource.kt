@@ -12,6 +12,8 @@ import android.media.projection.MediaProjection
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
+import android.provider.Settings
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import com.oai.geminilivetranslate.core.SessionLogger
@@ -22,6 +24,7 @@ class InternalAudioSource(
     private val context: Context,
     private val mediaProjection: MediaProjection,
     private val logger: SessionLogger? = null,
+    private val extraExcludedPackages: Collection<String> = emptyList(),
 ) : AudioSource {
     private data class CaptureConfig(val sampleRate: Int, val channelMask: Int, val channels: Int)
 
@@ -50,14 +53,16 @@ class InternalAudioSource(
         var terminalError: Throwable? = null
         try {
             mediaProjection.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
-            val captureConfig = AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
+            val excludedUids = resolveExcludedUids()
+            val captureBuilder = AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
                 .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                 .addMatchingUsage(AudioAttributes.USAGE_GAME)
                 .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                .build()
+            excludedUids.forEach { uid -> captureBuilder.excludeUid(uid) }
+            val captureConfig = captureBuilder.build()
             val (audioRecord, format) = createRecorder(captureConfig)
             recorder = audioRecord
-            logger?.log(2, "InternalAudio", "Khởi tạo playback capture sampleRate=${format.sampleRate} channels=${format.channels} bufferFrames=${audioRecord.bufferSizeInFrames}")
+            logger?.log(2, "InternalAudio", "Khởi tạo playback capture sampleRate=${format.sampleRate} channels=${format.channels} bufferFrames=${audioRecord.bufferSizeInFrames} excludedUids=${excludedUids.joinToString(",")}")
             val converter = StreamingPcmConverter(format.sampleRate, format.channels)
             val chunkBytes = (format.sampleRate * format.channels * 2 / 10).coerceAtLeast(3_200)
             val buffer = ByteArray(chunkBytes)
@@ -122,6 +127,29 @@ class InternalAudioSource(
         stopped.set(true)
         releaseRecorder()
         runCatching { mediaProjection.stop() }
+    }
+
+    private fun resolveExcludedUids(): Set<Int> {
+        val uids = linkedSetOf(Process.myUid())
+        val packages = linkedSetOf<String>()
+        extraExcludedPackages.map(String::trim).filter(String::isNotBlank).forEach(packages::add)
+        runCatching { TtsPreferences(context).load().enginePackage.trim() }
+            .getOrNull()
+            ?.takeIf(String::isNotBlank)
+            ?.let(packages::add)
+        runCatching {
+            Settings.Secure.getString(context.contentResolver, "tts_default_synth")?.trim()
+        }.getOrNull()
+            ?.takeIf(String::isNotBlank)
+            ?.let(packages::add)
+        val pm = context.packageManager
+        packages.forEach { pkg ->
+            runCatching { pm.getApplicationInfo(pkg, 0).uid }
+                .getOrNull()
+                ?.takeIf { it > 0 }
+                ?.let(uids::add)
+        }
+        return uids
     }
 
     private fun requireRecordAudioPermission() {

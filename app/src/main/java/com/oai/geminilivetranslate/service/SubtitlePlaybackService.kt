@@ -745,6 +745,7 @@ class SubtitlePlaybackService : Service() {
                 pitch = reader.pitch,
                 volume = settings.translatedVolume.coerceIn(0, 100) / 100f,
                 queue = true,
+                audioStreamType = settings.aiAudioStreamType,
                 onFinished = {
                     if (token != activeUtteranceToken) return@speak
                     speakingCue = null

@@ -2,6 +2,8 @@ package com.oai.geminilivetranslate.audio
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -96,6 +98,7 @@ class RobustTtsEngine(
         pitch: Float = 1f,
         volume: Float = 1f,
         queue: Boolean = true,
+        audioStreamType: String = "accessibility",
         onFinished: (() -> Unit)? = null,
     ): Boolean {
         val engine = tts ?: return false
@@ -113,11 +116,14 @@ class RobustTtsEngine(
 
         return runCatching {
             configureVoice(engine, languageTag, rate, pitch)
+            val legacyStream = applyAudioStream(engine, audioStreamType)
             val queueMode = if (queue) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
             val utteranceId = "tts-${UUID.randomUUID()}"
             val params = Bundle().apply {
                 putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume.coerceIn(0f, 1f))
-                putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, android.media.AudioManager.STREAM_MUSIC)
+                if (legacyStream != null) {
+                    putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, legacyStream)
+                }
             }
 
             if (onFinished != null) {
@@ -132,7 +138,7 @@ class RobustTtsEngine(
                 logger.log(
                     3,
                     "TTS",
-                    "Đã xếp câu đọc chars=${text.length} rate=${"%.2f".format(Locale.US, rate)} engine=${activeEngine ?: "default"} language=${selection.languageTag} voice=${selection.voiceName.ifBlank { "DEFAULT" }}",
+                    "Đã xếp câu đọc chars=${text.length} rate=${"%.2f".format(Locale.US, rate)} stream=$audioStreamType engine=${activeEngine ?: "default"} language=${selection.languageTag} voice=${selection.voiceName.ifBlank { "DEFAULT" }}",
                 )
                 true
             } else {
@@ -280,6 +286,26 @@ class RobustTtsEngine(
                 }
             }
         }.also { mainHandler.postDelayed(it, INIT_TIMEOUT_MS) }
+    }
+
+    private fun applyAudioStream(engine: TextToSpeech, audioStreamType: String): Int? {
+        val usage = when (audioStreamType) {
+            "media" -> AudioAttributes.USAGE_MEDIA
+            "voice_communication" -> AudioAttributes.USAGE_VOICE_COMMUNICATION
+            "assistant" -> AudioAttributes.USAGE_ASSISTANT
+            else -> AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
+        }
+        val attributes = AudioAttributes.Builder()
+            .setUsage(usage)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+        runCatching { engine.setAudioAttributes(attributes) }
+            .onFailure { logger.log(1, "TTS", "Không đặt được AudioAttributes stream=$audioStreamType", it) }
+        return when (audioStreamType) {
+            "media" -> AudioManager.STREAM_MUSIC
+            "voice_communication" -> AudioManager.STREAM_VOICE_CALL
+            else -> null
+        }
     }
 
     private fun applyCurrentSelection(engine: TextToSpeech) {

@@ -2639,7 +2639,12 @@ class TranslationService : LifecycleService() {
 
     private fun ensureMicVoiceProcessor(): FullDuplexVoiceProcessor? {
         if (currentMode != SourceMode.MICROPHONE || isTranscribeMode()) return null
-        return micVoiceProcessor ?: FullDuplexVoiceProcessor(this, logger, tag = "TranslateMicVoice").also {
+        return micVoiceProcessor ?: FullDuplexVoiceProcessor(
+            context = this,
+            logger = logger,
+            tag = "TranslateMicVoice",
+            mode = FullDuplexVoiceProcessor.Mode.HALF_DUPLEX_ECHO_GATE,
+        ).also {
             micVoiceProcessor = it
         }
     }
@@ -2784,6 +2789,7 @@ class TranslationService : LifecycleService() {
         ) == true
         if (spoken) {
             val estimatedMs = ((text.length * 65L) / rate.coerceAtLeast(0.5f)).toLong().coerceIn(500L, 8_000L)
+            micVoiceProcessor?.markExternalPlayback(estimatedMs)
             applyDucking(estimatedMs)
         } else {
             synchronized(ttsBuffer) {

@@ -133,6 +133,7 @@ class TranslationService : LifecycleService() {
     @Volatile private var ttsReady = false
     @Volatile private var ttsInitializing = false
     private val ttsBuffer = StringBuilder()
+    @Volatile private var activeOutputLanguage = "vi"
     @Volatile private var filePlaybackSpeed = 1f
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -788,11 +789,33 @@ class TranslationService : LifecycleService() {
         settings = settings.copy(targetLanguage = code, micLanguageIndex = next, micLanguages = languages)
         updateState { it.copy(currentLanguage = code, status = "Đang chuyển sang ${LanguageCatalog.displayName(code)}") }
         if (_state.value.running && currentMode == SourceMode.MICROPHONE) {
+            sessionResumptionHandle = null
             source?.pause()
             clearPendingInputForFreshSession()
             connectGemini(liveApiKey.orEmpty())
         }
         return code
+    }
+
+    fun setMicAutoTwoWay(enabled: Boolean): Boolean {
+        val loaded = preferences.load()
+        val effective = enabled && loaded.micLanguages.size > 1
+        preferences.setMicAutoTwoWay(effective)
+        settings = settings.copy(micAutoTwoWay = effective, micLanguages = loaded.micLanguages, micLanguageIndex = loaded.micLanguageIndex)
+        if (_state.value.running && currentMode == SourceMode.MICROPHONE && !isTranscribeMode()) {
+            sessionResumptionHandle = null
+            source?.pause()
+            clearPendingInputForFreshSession()
+            val pair = settings.activeMicTwoWayPair()
+            val statusText = if (pair != null) {
+                "Đang chuyển sang dịch tự động ${LanguageCatalog.displayName(pair.first)} ↔ ${LanguageCatalog.displayName(pair.second)}..."
+            } else {
+                "Đang chuyển sang dịch 1 chiều..."
+            }
+            updateState { it.copy(setupComplete = false, status = statusText) }
+            connectGemini(liveApiKey.orEmpty())
+        }
+        return effective
     }
 
     fun subtitleText(format: String = preferences.load().exportFormat): String {
@@ -1434,15 +1457,31 @@ class TranslationService : LifecycleService() {
         reconnectJob?.cancel()
         reconnectJob = null
         val generation = ++connectionGeneration
-        val handleForThisConnection = if (isTranscribeMode()) null else sessionResumptionHandle
+        val rawTwoWayPair = if (currentMode == SourceMode.MICROPHONE && !isTranscribeMode()) {
+            settings.activeMicTwoWayPair()
+        } else {
+            null
+        }
+        val aiStudioMode = AiConnectionModeStore(this).load() == AiConnectionModeStore.MODE_AI_STUDIO
+        val twoWayPair = if (aiStudioMode) null else rawTwoWayPair
+        if (rawTwoWayPair != null && aiStudioMode) {
+            logger.log(1, "DualTranslate", "Chế độ tự động 2 chiều chỉ hỗ trợ API Key; chạy 1 chiều ở AI Studio Web")
+        }
+        val primaryTarget = twoWayPair?.first ?: settings.targetLanguage
+        val secondaryTarget = twoWayPair?.second
+        val effectiveEchoTarget = if (twoWayPair != null) false else settings.echoTargetLanguage
+        activeOutputLanguage = primaryTarget
+        val handleForThisConnection = if (isTranscribeMode() || twoWayPair != null) null else sessionResumptionHandle
         setupStartedAt = SystemClock.elapsedRealtime()
-        logger.log(2, "GeminiWS", "Mở kết nối generation=$generation resume=${!handleForThisConnection.isNullOrBlank()} maxWireBytes=${calculateMaxQueuedWireBytes()}")
+        logger.log(2, "GeminiWS", "Mở kết nối generation=$generation resume=${!handleForThisConnection.isNullOrBlank()} twoWay=${twoWayPair != null} maxWireBytes=${calculateMaxQueuedWireBytes()}")
         client?.close(false)
         updateState {
             it.copy(
                 setupComplete = false,
                 status = if (isTranscribeMode()) {
                     "Đang kết nối chép lời..."
+                } else if (twoWayPair != null) {
+                    "Đang kết nối dịch tự động ${LanguageCatalog.displayName(twoWayPair.first)} ↔ ${LanguageCatalog.displayName(twoWayPair.second)}..."
                 } else if (handleForThisConnection.isNullOrBlank()) {
                     "Đang kết nối Gemini Live API..."
                 } else {
@@ -1453,8 +1492,8 @@ class TranslationService : LifecycleService() {
         val liveClient = GeminiLiveClient(
             apiKey = apiKey,
             model = activeModelName(),
-            targetLanguage = settings.targetLanguage,
-            echoTargetLanguage = settings.echoTargetLanguage,
+            targetLanguage = primaryTarget,
+            echoTargetLanguage = effectiveEchoTarget,
             logger = logger,
             resumeHandle = handleForThisConnection,
             maxQueuedWireBytes = calculateMaxQueuedWireBytes(),
@@ -1465,6 +1504,7 @@ class TranslationService : LifecycleService() {
             },
             voiceName = if (isTranscribeMode()) null else preferences.loadTranslateVoiceName().takeIf(String::isNotBlank),
             systemInstruction = if (isTranscribeMode()) null else preferences.loadTranslateSystemInstruction().takeIf(String::isNotBlank),
+            secondaryTargetLanguage = secondaryTarget,
             listener = object : GeminiLiveClient.Listener {
                 override fun onSetupComplete() {
                     if (generation != connectionGeneration || !_state.value.running) return
@@ -1483,6 +1523,8 @@ class TranslationService : LifecycleService() {
                             setupComplete = true,
                             status = if (isTranscribeMode()) {
                                 "Đang chép lời..."
+                            } else if (twoWayPair != null) {
+                                "Đang dịch tự động: ${LanguageCatalog.displayName(twoWayPair.first)} ↔ ${LanguageCatalog.displayName(twoWayPair.second)}"
                             } else if (handleForThisConnection.isNullOrBlank()) {
                                 "Setup hoàn tất! Bắt đầu truyền audio..."
                             } else {
@@ -1517,6 +1559,14 @@ class TranslationService : LifecycleService() {
                         return
                     }
                     if (!isTranscribeMode()) appendTranslation(text, event)
+                }
+
+                override fun onOutputLanguage(languageCode: String) {
+                    if (generation != connectionGeneration || !_state.value.running) return
+                    if (!settings.aiVoice && activeOutputLanguage != languageCode) {
+                        flushTtsBuffer()
+                    }
+                    activeOutputLanguage = languageCode
                 }
 
                 override fun onAudio(pcm24kMono: ByteArray) {
@@ -1925,7 +1975,6 @@ class TranslationService : LifecycleService() {
                 logger.log(2, "TranscribeFile", "Bắt đầu xử lý name=$name mime=$mimeType video=$video sourceBytes=$sourceBytes")
 
                 val durationMs = runCatching { mediaDurationMs(uri) }.getOrDefault(0L)
-                if (durationMs > MAX_TRANSCRIBE_FILE_DURATION_MS) error("Tệp dài quá 30 phút. Hãy cắt tệp ngắn hơn rồi thử lại")
 
                 val aiStudioMode = AiStudioLiveBackendPolicy.preferAiStudio(this@TranslationService)
                 val convert = video || durationMs <= 0L || sourceBytes <= 0L ||
@@ -1933,10 +1982,9 @@ class TranslationService : LifecycleService() {
                     (aiStudioMode && !mimeType.startsWith("audio/"))
                 val wav = if (convert) {
                     updateState { it.copy(status = "Đang chuẩn bị âm thanh...", progressPercent = 0) }
-                    val audio = MediaConversion.forTranscription(this@TranslationService, uri, workDir, MAX_TRANSCRIBE_FILE_DURATION_MS)
+                    val audio = MediaConversion.forTranscription(this@TranslationService, uri, workDir)
                     val audioMs = mediaDurationMs(Uri.fromFile(audio))
                     check(audioMs > 0L) { "Không đọc được thời lượng âm thanh" }
-                    check(audioMs <= MAX_TRANSCRIBE_FILE_DURATION_MS) { "Tệp dài quá 30 phút" }
                     audio
                 } else null
                 val result: GeminiFileTranscribeClient.Result = if (aiStudioMode) {
@@ -2728,7 +2776,7 @@ class TranslationService : LifecycleService() {
         val rate = if (currentMode == SourceMode.FILE) filePlaybackSpeed else 1f
         val spoken = ttsEngine?.speak(
             text = text,
-            languageTag = settings.targetLanguage,
+            languageTag = activeOutputLanguage,
             rate = rate,
             pitch = 1f,
             volume = settings.translatedVolume.coerceIn(0, 100) / 100f,
@@ -2941,7 +2989,6 @@ class TranslationService : LifecycleService() {
             "video/3gpp",
         )
         private const val TRANSCRIBE_LIVE_ROTATE_MS = 9L * 60L * 1_000L
-        private const val MAX_TRANSCRIBE_FILE_DURATION_MS = 30L * 60L * 1_000L
         private const val HISTORY_SAVE_DEBOUNCE_MS = 750L
         const val ACTION_SESSION_KEEP_ALIVE = "com.oai.geminilivetranslate.SESSION_KEEP_ALIVE"
         const val ACTION_PAUSE = "com.oai.geminilivetranslate.PAUSE"

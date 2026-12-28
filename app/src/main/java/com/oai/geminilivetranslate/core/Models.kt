@@ -44,7 +44,17 @@ data class AppSettings(
     val translatedVolume: Int = 100,
     val micLanguages: List<String> = listOf("vi"),
     val micLanguageIndex: Int = 0,
-) : java.io.Serializable
+    val micAutoTwoWay: Boolean = false,
+) : java.io.Serializable {
+    fun activeMicTwoWayPair(): Pair<String, String>? {
+        if (!micAutoTwoWay || micLanguages.size < 2) return null
+        val primaryIndex = micLanguageIndex.coerceIn(0, micLanguages.lastIndex)
+        val secondaryIndex = (primaryIndex + 1) % micLanguages.size
+        val first = micLanguages[primaryIndex]
+        val second = micLanguages[secondaryIndex]
+        return if (first == second) null else first to second
+    }
+}
 
 data class SessionUiState(
     val status: String = "Sẵn sàng",

@@ -24,6 +24,7 @@ class GeminiLiveClient(
     private val operationMode: OperationMode = OperationMode.TRANSLATE,
     private val voiceName: String? = null,
     private val systemInstruction: String? = null,
+    private val secondaryTargetLanguage: String? = null,
 ) {
     enum class OperationMode { TRANSLATE, TRANSCRIBE }
 
@@ -32,6 +33,7 @@ class GeminiLiveClient(
         fun onSetupComplete()
         fun onText(text: String)
         fun onAudio(pcm24kMono: ByteArray)
+        fun onOutputLanguage(languageCode: String) = Unit
         fun onInputTranscript(text: String) = Unit
         fun onInterimTranscript(text: String) = Unit
         fun onTurnComplete() = Unit
@@ -71,6 +73,7 @@ class GeminiLiveClient(
     private val closed = AtomicBoolean(false)
     private val appContext = GeminiTranslateApp.requireAppContext()
     @Volatile private var apiBackend: GeminiApiLiveClient? = null
+    @Volatile private var dualBackend: DualChannelTranslateClient? = null
     @Volatile private var webBackend: AiStudioWebRealtimeClient? = null
     @Volatile private var aiStudioSetupComplete = false
     @Volatile private var backendName = "none"
@@ -95,24 +98,28 @@ class GeminiLiveClient(
 
     fun sendAudio(pcm16kMono: ByteArray): SendResult = when (backendName) {
         "aistudio" -> webBackend?.sendAudio(pcm16kMono) ?: SendResult.NOT_READY
+        "dual_api" -> dualBackend?.sendAudio(pcm16kMono) ?: SendResult.NOT_READY
         "api" -> apiBackend?.sendAudio(pcm16kMono) ?: SendResult.NOT_READY
         else -> SendResult.NOT_READY
     }
 
     fun sendAudioStreamEnd(): SendResult = when (backendName) {
         "aistudio" -> webBackend?.sendAudioStreamEnd() ?: SendResult.NOT_READY
+        "dual_api" -> dualBackend?.sendAudioStreamEnd() ?: SendResult.NOT_READY
         "api" -> apiBackend?.sendAudioStreamEnd() ?: SendResult.NOT_READY
         else -> SendResult.NOT_READY
     }
 
     fun backpressureStats(): BackpressureStats = when (backendName) {
         "aistudio" -> webBackend?.backpressureStats()
+        "dual_api" -> dualBackend?.backpressureStats()
         "api" -> apiBackend?.backpressureStats()
         else -> null
     } ?: BackpressureStats(0L, 0L, 0L)
 
     fun responseStats(): ResponseStats = when (backendName) {
         "aistudio" -> webBackend?.responseStats()
+        "dual_api" -> dualBackend?.responseStats()
         "api" -> apiBackend?.responseStats()
         else -> null
     } ?: ResponseStats(0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L)
@@ -121,6 +128,8 @@ class GeminiLiveClient(
         if (!closed.compareAndSet(false, true)) return
         webBackend?.close(graceful)
         webBackend = null
+        dualBackend?.close(graceful)
+        dualBackend = null
         apiBackend?.close(graceful)
         apiBackend = null
         logger.log(2, "LiveBackend", "CLOSE backend=$backendName graceful=$graceful setup=$aiStudioSetupComplete")
@@ -211,6 +220,25 @@ class GeminiLiveClient(
         if (closed.get()) return
         if (!hasRealApiKey()) {
             listener.onError(IllegalStateException("GEMINI_API_KEY_REQUIRED"))
+            return
+        }
+        val secondary = secondaryTargetLanguage?.trim()?.takeIf { it.isNotBlank() && it != targetLanguage }
+        if (operationMode == OperationMode.TRANSLATE && secondary != null) {
+            backendName = "dual_api"
+            logger.log(2, "LiveBackend", "CONNECT_DUAL_API model=$model pair=$targetLanguage<->$secondary")
+            val backend = DualChannelTranslateClient(
+                apiKey = apiKey,
+                model = model,
+                primaryTargetLanguage = targetLanguage,
+                secondaryTargetLanguage = secondary,
+                logger = logger,
+                listener = listener,
+                maxQueuedWireBytes = maxQueuedWireBytes,
+                voiceName = voiceName,
+                systemInstruction = systemInstruction,
+            )
+            dualBackend = backend
+            backend.connect()
             return
         }
         backendName = "api"

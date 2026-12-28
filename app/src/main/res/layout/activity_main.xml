@@ -153,6 +153,14 @@
                 android:minHeight="48dp"
                 android:text="Chuyển ngôn ngữ"
                 android:visibility="gone" />
+
+            <Button
+                android:id="@+id/autoTwoWayButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:text="Tự động dịch 2 chiều: Tắt"
+                android:visibility="gone" />
         </LinearLayout>
 
         <Button

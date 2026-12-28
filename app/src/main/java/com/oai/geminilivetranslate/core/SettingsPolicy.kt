@@ -47,6 +47,7 @@ object SettingsPolicy {
             translatedVolume = input.translatedVolume.coerceIn(0, 100),
             micLanguages = languages,
             micLanguageIndex = input.micLanguageIndex.coerceIn(0, languages.lastIndex),
+            micAutoTwoWay = input.micAutoTwoWay && languages.size > 1,
         )
     }
 
@@ -146,8 +147,14 @@ object SettingsPolicy {
         mark("translatedVolume", before.translatedVolume != after.translatedVolume)
         mark("micLanguages", before.micLanguages != after.micLanguages)
         mark("micLanguageIndex", before.micLanguageIndex != after.micLanguageIndex)
+        mark("micAutoTwoWay", before.micAutoTwoWay != after.micAutoTwoWay)
 
-        val reconnect = changed.intersect(setOf("targetLanguage", "echoTargetLanguage"))
+        val reconnectKeys = mutableSetOf("targetLanguage", "echoTargetLanguage", "micAutoTwoWay")
+        if (before.micAutoTwoWay || after.micAutoTwoWay) {
+            reconnectKeys += "micLanguages"
+            reconnectKeys += "micLanguageIndex"
+        }
+        val reconnect = changed.intersect(reconnectKeys)
         val playbackRebuild = changed.intersect(setOf(
             "translatedBufferBytes", "translatedQueueMax", "outputJitterTarget", "aiAudioStreamType"
         ))
